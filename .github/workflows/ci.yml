@@ -1,0 +1,33 @@
+name: Build and test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: '27'
+          elixir-version: '1.18'
+      - name: Build and test C++ kernel
+        run: |
+          cmake -S kernel -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+      - name: Format, compile and test Elixir
+        env:
+          PNLTRACE_KERNEL: ${{ github.workspace }}/build/pnltrace-kernel
+        run: |
+          mix format --check-formatted
+          mix compile --warnings-as-errors
+          mix test
+          mix escript.build
+      - name: CLI capture and replay
+        run: |
+          snapshot=$(./pnltrace capture --input examples/trades.tsv --kernel ./build/pnltrace-kernel --store /tmp/pnltrace-snapshots)
+          ./pnltrace replay "$snapshot" --kernel ./build/pnltrace-kernel --store /tmp/pnltrace-snapshots > /tmp/replayed.json
+          cmp /tmp/replayed.json "/tmp/pnltrace-snapshots/$snapshot/result.json"
