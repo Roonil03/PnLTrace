@@ -1,6 +1,6 @@
 defmodule Pnltrace do
   @moduledoc "Immutable calculation snapshots and checksum-verified replay."
-  alias Pnltrace.{Canonical, JSON}
+  alias Pnltrace.{Canonical, JSON, Result}
   @metadata_version 1
 
   def capture!(input, kernel, store) do
@@ -22,7 +22,7 @@ defmodule Pnltrace do
       if file_hash!(kernel) != kernel_hash,
         do: raise(ArgumentError, "kernel changed during calculation")
 
-      parsed = validate_result!(result)
+      parsed = Result.validate!(result, canonical)
       input_hash = hash(canonical)
       result_hash = hash(result)
       id = snapshot_id(input_hash, kernel_hash, result_hash)
@@ -65,7 +65,7 @@ defmodule Pnltrace do
     directory = Path.join(store, id)
     {metadata, saved} = verify!(directory, kernel)
     result = calculate!(Path.expand(kernel), Path.join(directory, "input.tsv"))
-    validate_result!(result)
+    Result.validate!(result, File.read!(Path.join(directory, "input.tsv")))
 
     if file_hash!(kernel) != metadata["kernel_sha256"],
       do: raise(ArgumentError, "kernel changed during replay")
@@ -98,7 +98,7 @@ defmodule Pnltrace do
     unless metadata["snapshot_id"] == expected_id and Path.basename(directory) == expected_id,
       do: raise(ArgumentError, "snapshot identity mismatch")
 
-    parsed = validate_result!(result)
+    parsed = Result.validate!(result, input)
 
     unless metadata["calculation_version"] == parsed["calculation_version"],
       do: raise(ArgumentError, "calculation version mismatch")
@@ -110,26 +110,6 @@ defmodule Pnltrace do
     {output, status} = System.cmd(kernel, [Path.expand(input)])
     unless status == 0, do: raise(ArgumentError, "kernel exited with status #{status}")
     output
-  end
-
-  defp validate_result!(result) do
-    value = JSON.decode!(result)
-
-    unless is_map(value) and is_binary(value["calculation_version"]) and
-             value["calculation_version"] != "" and
-             Enum.all?(["recorded_pnl", "explained_pnl", "residual"], &is_integer(value[&1])) and
-             is_map(value["components"]) and
-             Enum.all?(
-               ["position_pnl", "signal_pnl", "execution_pnl", "fees", "net_execution_pnl"],
-               &is_integer(value["components"][&1])
-             ) and
-             Enum.all?(["positions", "signals", "fills"], &is_list(value[&1])),
-           do: raise(ArgumentError, "invalid kernel result schema")
-
-    unless value["recorded_pnl"] == value["explained_pnl"] + value["residual"],
-      do: raise(ArgumentError, "kernel result does not reconcile")
-
-    value
   end
 
   defp snapshot_id(input_hash, kernel_hash, result_hash),

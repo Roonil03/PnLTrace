@@ -3,7 +3,7 @@ defmodule Pnltrace.Canonical do
   @min -9_223_372_036_854_775_808
   @max 9_223_372_036_854_775_807
 
-  def normalize!(text) do
+  def parse!(text) do
     lines =
       text |> String.replace("\r\n", "\n") |> String.trim_trailing("\n") |> String.split("\n")
 
@@ -30,7 +30,7 @@ defmodule Pnltrace.Canonical do
             if quantity == 0, do: raise(ArgumentError, "fill quantity must be nonzero")
 
             fill =
-              {key, id, quantity, nonnegative!(price), nonnegative!(reference), nonnegative!(fee)}
+              {key, id, quantity, nonnegative!(price), nonnegative!(reference), integer!(fee)}
 
             {positions, [fill | fills]}
 
@@ -47,10 +47,16 @@ defmodule Pnltrace.Canonical do
       unless MapSet.member?(keys, key), do: raise(ArgumentError, "fill has no matching position")
     end)
 
+    %{recorded: recorded, positions: Enum.sort(positions), fills: Enum.sort(fills)}
+  end
+
+  def normalize!(text) do
+    %{recorded: recorded, positions: positions, fills: fills} = parse!(text)
+
     output =
       [["V", "1", recorded]] ++
-        Enum.map(Enum.sort(positions), fn {{i, s, g}, q, o, c} -> ["P", i, s, g, q, o, c] end) ++
-        Enum.map(Enum.sort(fills), fn {{i, s, g}, id, q, p, r, f} ->
+        Enum.map(positions, fn {{i, s, g}, q, o, c} -> ["P", i, s, g, q, o, c] end) ++
+        Enum.map(fills, fn {{i, s, g}, id, q, p, r, f} ->
           ["T", i, s, g, id, q, p, r, f]
         end)
 
@@ -60,14 +66,17 @@ defmodule Pnltrace.Canonical do
   defp key!(i, s, g), do: {identifier!(i), identifier!(s), identifier!(g)}
 
   defp identifier!(value) do
-    unless Regex.match?(~r/\A[A-Za-z0-9_.:\/-]+\z/, value),
-      do: raise(ArgumentError, "IDs must be nonempty ASCII letters, digits, or _ . : / -")
+    unless value != "" and String.valid?(value) and
+             Enum.all?(String.to_charlist(value), &(&1 >= 0x20 and &1 not in 0x7F..0x9F)),
+           do: raise(ArgumentError, "IDs must be nonempty valid UTF-8 without control characters")
 
     value
   end
 
   defp integer!(value) do
-    unless Regex.match?(~r/\A-?[0-9]+\z/, value), do: raise(ArgumentError, "expected an integer")
+    unless Regex.match?(~r/\A[+-]?[0-9]+\z/, value),
+      do: raise(ArgumentError, "expected an integer")
+
     number = String.to_integer(value)
 
     unless number >= @min and number <= @max,
@@ -78,7 +87,7 @@ defmodule Pnltrace.Canonical do
 
   defp nonnegative!(value) do
     number = integer!(value)
-    if number < 0, do: raise(ArgumentError, "prices, marks, and fees must be nonnegative")
+    if number < 0, do: raise(ArgumentError, "prices and marks must be nonnegative")
     number
   end
 

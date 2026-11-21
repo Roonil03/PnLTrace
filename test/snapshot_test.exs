@@ -55,6 +55,57 @@ defmodule Pnltrace.SnapshotTest do
     end
   end
 
+  @tag :integration
+  test "captures and replays signed rebates and Unicode ledger identities", %{
+    directory: directory
+  } do
+    kernel = System.get_env("PNLTRACE_KERNEL") || raise "set PNLTRACE_KERNEL"
+    input = Path.join(directory, "rebate.tsv")
+
+    File.write!(
+      input,
+      "V\t1\t+1500\nP\té\"\\\tspace strategy\t信号\t+10\t+10000\t+10100\n" <>
+        "T\té\"\\\tspace strategy\t信号\tfill é\t+5\t+10004\t+10000\t-20\n"
+    )
+
+    store = Path.join(directory, "snapshots")
+    id = Pnltrace.capture!(input, kernel, store)
+    result = Pnltrace.replay!(id, kernel, store) |> JSON.decode!()
+    assert result["explained_pnl"] == 1500
+    assert result["residual"] == 0
+    assert result["components"]["fees"] == -20
+    assert result["components"]["net_execution_pnl"] == 0
+    assert hd(result["positions"])["instrument"] == "é\"\\"
+    assert hd(result["fills"])["fill_id"] == "fill é"
+  end
+
+  @tag :integration
+  @tag skip: match?({:win32, _}, :os.type())
+  test "rejects successful wrappers printing stale but valid kernel output", %{
+    directory: directory
+  } do
+    kernel = System.get_env("PNLTRACE_KERNEL") || raise "set PNLTRACE_KERNEL"
+    {stale, 0} = System.cmd(kernel, [Path.expand("examples/trades.tsv")])
+    saved = Path.join(directory, "stale.json")
+    File.write!(saved, stale)
+    wrapper = Path.join(directory, "stale-kernel")
+    quoted = "'" <> String.replace(saved, "'", "'\\''") <> "'"
+    File.write!(wrapper, "#!/bin/sh\ncat " <> quoted <> "\n")
+    File.chmod!(wrapper, 0o700)
+    input = Path.join(directory, "new.tsv")
+    store = Path.join(directory, "snapshots")
+
+    for ledger <- [
+          "V\t1\t0\n",
+          "V\t1\t1460\n",
+          File.read!("examples/trades.tsv") |> String.replace("ACME", "OTHER")
+        ] do
+      File.write!(input, ledger)
+      assert_raise ArgumentError, fn -> Pnltrace.capture!(input, wrapper, store) end
+      assert File.ls!(store) == []
+    end
+  end
+
   test "CLI reports malformed arguments without a snapshot" do
     assert {:error, _} = Pnltrace.CLI.run(["capture"])
 
