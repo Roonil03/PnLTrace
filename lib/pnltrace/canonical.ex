@@ -41,6 +41,17 @@ defmodule Pnltrace.Canonical do
 
     unique!(Enum.map(positions, &elem(&1, 0)), "position key")
     unique!(Enum.map(fills, &elem(&1, 1)), "fill ID")
+
+    Enum.reduce(positions, %{}, fn {{instrument, _, _}, _, opening, closing}, marks ->
+      current = {opening, closing}
+
+      case Map.fetch(marks, instrument) do
+        :error -> Map.put(marks, instrument, current)
+        {:ok, ^current} -> marks
+        _ -> raise ArgumentError, "conflicting marks for instrument"
+      end
+    end)
+
     keys = MapSet.new(Enum.map(positions, &elem(&1, 0)))
 
     Enum.each(fills, fn {key, _, _, _, _, _} ->

@@ -42,6 +42,17 @@ defmodule Pnltrace.CanonicalTest do
     end
   end
 
+  test "requires consistent instrument marks across strategies and signals" do
+    input = "V\t1\t0\n" <> @position
+    assert Canonical.normalize!(input <> "P\tACME\tother\tother\t0\t10000\t10100\n")
+
+    for marks <- ["9999\t10100", "10000\t10101"] do
+      assert_raise ArgumentError, ~r/conflicting marks/, fn ->
+        Canonical.normalize!(input <> "P\tACME\tother\tother\t0\t" <> marks <> "\n")
+      end
+    end
+  end
+
   test "rejects invalid quantities, prices, unknown positions and duplicate fills" do
     good = "V\t1\t0\n" <> @position <> @trade
 
