@@ -137,6 +137,7 @@ void write_components(std::ostream& out, const Components& c) {
 
 std::string attribute(std::istream& input) {
     std::map<Key, Position> positions;
+    std::map<std::string, std::pair<Int, Int>> instrument_marks;
     std::map<std::pair<Key, std::string>, Fill> fills;
     std::set<std::string> fill_ids;
     Int recorded = 0;
@@ -159,8 +160,12 @@ std::string attribute(std::istream& input) {
                 position.opening = integer(fields[4]);
                 position.open_mark = integer(fields[5]);
                 position.close_mark = integer(fields[6]);
+                if (position.open_mark < 0 || position.close_mark < 0) fail("marks must be nonnegative");
                 position.closing = position.opening;
                 if (!positions.emplace(key, position).second) fail("duplicate position key");
+                const auto marks = std::make_pair(position.open_mark, position.close_mark);
+                const auto inserted = instrument_marks.emplace(std::get<0>(key), marks);
+                if (!inserted.second && inserted.first->second != marks) fail("conflicting marks for instrument");
             } else if (fields[0] == "T") {
                 if (fields.size() != 9) fail("trade requires 9 fields");
                 trades_started = true;
@@ -173,6 +178,8 @@ std::string attribute(std::istream& input) {
                 fill.price = integer(fields[6]);
                 fill.reference = integer(fields[7]);
                 fill.fee = integer(fields[8]);
+                if (fill.quantity == 0) fail("fill quantity must be nonzero");
+                if (fill.price < 0 || fill.reference < 0) fail("prices must be nonnegative");
                 if (!fill_ids.insert(fill.id).second) fail("duplicate fill_id");
                 fills.emplace(std::make_pair(fill.key, fill.id), fill);
             } else fail("unknown record type");

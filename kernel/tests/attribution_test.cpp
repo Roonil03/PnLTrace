@@ -58,7 +58,7 @@ void economics() {
     has(result, "\"position_pnl\":50,\"signal_pnl\":70,\"execution_pnl\":-15,\"fees\":1,\"net_execution_pnl\":-16,\"explained_pnl\":104");
     has(result, "\"opening_quantity\":-5,\"closing_quantity\":0");
     has(run("V\t1\t0\n"), "\"positions\":[],\"signals\":[],\"fills\":[]");
-    has(run("V\t1\t+0\nP\tA\ts\ta\t+1\t-2\t+3\n"), "\"explained_pnl\":5,\"residual\":-5");
+    has(run("V\t1\t+0\nP\tA\ts\ta\t+1\t+2\t+3\n"), "\"explained_pnl\":1,\"residual\":-1");
     has(run("V\t1\t0\nP\tA\"\\B\ts\ta\t0\t0\t0\n"), "\"instrument\":\"A\\\"\\\\B\"");
     const std::string unicode = "V\t1\t0\nP\t\xc3\xa9\ts\ta\t0\t0\t0\n";
     has(run(unicode), "\"instrument\":\"\xc3\xa9\"");
@@ -80,6 +80,14 @@ void malformed() {
     rejects(prefix + "T\tA\ts\tb\tf\t1\t1\t1\t0\n", "no matching position");
     rejects(prefix + "T\tA\ts\ta\tf\t1\t1\t1\t0\nT\tA\ts\ta\tf\t1\t1\t1\t0\n", "duplicate fill_id");
     rejects(prefix + "T\tA\ts\ta\tf\t1\t1\t1\t0\nP\tB\ts\ta\t0\t0\t0\n", "precede trades");
+    rejects("V\t1\t0\nP\tA\ts\ta\t1\t-1\t0\n", "marks must be nonnegative");
+    rejects("V\t1\t0\nP\tA\ts\ta\t1\t0\t-1\n", "marks must be nonnegative");
+    rejects(prefix + "T\tA\ts\ta\tf\t0\t1\t1\t0\n", "quantity must be nonzero");
+    rejects(prefix + "T\tA\ts\ta\tf\t1\t-1\t1\t0\n", "prices must be nonnegative");
+    rejects(prefix + "T\tA\ts\ta\tf\t1\t1\t-1\t0\n", "prices must be nonnegative");
+    rejects(prefix + "P\tA\tother\ta\t0\t1\t0\n", "conflicting marks");
+    rejects(prefix + "P\tA\ts\tother\t0\t0\t1\n", "conflicting marks");
+    has(run(prefix + "P\tA\tother\ta\t0\t0\t0\n"), "\"residual\":0");
     rejects(prefix + "P\t\xc0\xaf\ts\ta\t0\t0\t0\n", "UTF-8");
     rejects(prefix + "P\t\xed\xa0\x80\ts\ta\t0\t0\t0\n", "UTF-8");
     rejects(prefix + "P\t\xf4\x90\x80\x80\ts\ta\t0\t0\t0\n", "UTF-8");
@@ -97,15 +105,15 @@ void boundaries() {
     has(run("V\t1\t9223372036854775807\n"), "\"residual\":9223372036854775807");
     has(run("V\t1\t-9223372036854775808\n"), "\"residual\":-9223372036854775808");
     has(run("V\t1\t-9223372036854775808\nP\tA\ts\ta\t-9223372036854775808\t0\t1\n"), "\"position_pnl\":-9223372036854775808");
-    rejects("V\t1\t0\nP\tA\ts\ta\t-9223372036854775808\t0\t-1\n", "overflow");
+    rejects("V\t1\t0\nP\tA\ts\ta\t-9223372036854775808\t1\t0\n", "overflow");
     rejects("V\t1\t0\nP\tA\ts\ta\t9223372036854775807\t0\t2\n", "overflow");
     rejects("V\t1\t0\nP\tA\ts\ta\t-9223372036854775808\t0\t2\n", "overflow");
-    rejects("V\t1\t0\nP\tA\ts\ta\t1\t-1\t9223372036854775807\n", "overflow");
-    rejects("V\t1\t0\nP\tA\ts\ta\t1\t1\t-9223372036854775808\n", "overflow");
+    rejects("V\t1\t0\nP\tA\ts\ta\t2\t0\t9223372036854775807\n", "overflow");
+    rejects("V\t1\t0\nP\tA\ts\ta\t2\t9223372036854775807\t0\n", "overflow");
     rejects("V\t1\t-9223372036854775808\nP\tA\ts\ta\t1\t0\t1\n", "overflow");
-    rejects("V\t1\t9223372036854775807\nP\tA\ts\ta\t1\t0\t-1\n", "overflow");
+    rejects("V\t1\t9223372036854775807\nP\tA\ts\ta\t-1\t0\t1\n", "overflow");
     rejects("V\t1\t0\nP\tA\ts\ta\t9223372036854775807\t0\t0\nT\tA\ts\ta\tf\t1\t0\t0\t0\n", "overflow");
-    rejects("V\t1\t0\nP\tA\ts\ta\t0\t0\t0\nT\tA\ts\ta\tf\t0\t0\t0\t-9223372036854775808\n", "overflow");
+    rejects("V\t1\t0\nP\tA\ts\ta\t0\t0\t0\nT\tA\ts\ta\tf\t1\t0\t0\t-9223372036854775808\n", "overflow");
     rejects("V\t1\t0\nP\tA\ts\ta\t9223372036854775807\t0\t1\nP\tB\ts\ta\t1\t0\t1\n", "overflow");
 }
 
@@ -122,7 +130,8 @@ void permutation_and_conservation() {
             economic += opening * (close - open_mark);
             positions.push_back("P\t" + name + "\ts\ta\t" + std::to_string(opening) + "\t" + std::to_string(open_mark) + "\t" + std::to_string(close) + "\n");
             for (int j = 0; j < 4; ++j) {
-                const auto qty = static_cast<int>(random() % 101) - 50;
+                const auto draw = static_cast<int>(random() % 101) - 50;
+                const auto qty = draw == 0 ? 1 : draw;
                 const auto price = static_cast<int>(random() % 500);
                 const auto reference = static_cast<int>(random() % 500);
                 const auto fee = static_cast<int>(random() % 10) - 2;

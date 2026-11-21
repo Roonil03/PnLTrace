@@ -22,6 +22,10 @@ rejected. Identifiers must be nonempty valid UTF-8 without control characters.
 All numeric fields are signed 64-bit base-10 integers, optionally prefixed by `+`
 or `-`. Prices and P&L are cents; quantities are integral shares. Negative fees
 represent rebates. No floating point or implicit rounding is used.
+Opening/closing marks, fill prices and reference prices must be nonnegative;
+fills must have nonzero quantities. All positions for one instrument must use
+the same opening and closing marks, including positions under different
+strategies or signals.
 
 ```text
 V<TAB>1<TAB>recorded_pnl
