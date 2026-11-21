@@ -62,11 +62,13 @@ defmodule Pnltrace.JSON do
   end
 
   defp string(<<?\\, ?u, hex::binary-size(4), rest::binary>>, acc) do
+    true = Regex.match?(~r/\A[0-9a-fA-F]{4}\z/, hex)
     {code, ""} = Integer.parse(hex, 16)
 
     cond do
       code in 0xD800..0xDBFF ->
         <<?\\, ?u, low_hex::binary-size(4), tail::binary>> = rest
+        true = Regex.match?(~r/\A[0-9a-fA-F]{4}\z/, low_hex)
         {low, ""} = Integer.parse(low_hex, 16)
         true = low in 0xDC00..0xDFFF
         string(tail, acc <> <<0x10000 + (code - 0xD800) * 0x400 + low - 0xDC00::utf8>>)

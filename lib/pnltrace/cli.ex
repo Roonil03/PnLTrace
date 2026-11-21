@@ -24,7 +24,9 @@ defmodule Pnltrace.CLI do
   def run(args) do
     try do
       {options, positional, invalid} =
-        OptionParser.parse(args, strict: [input: :string, kernel: :string, store: :string])
+        OptionParser.parse(args,
+          strict: [input: [:string, :keep], kernel: [:string, :keep], store: [:string, :keep]]
+        )
 
       if invalid != [] or
            Enum.any?(Keyword.keys(options), &(length(Keyword.get_values(options, &1)) != 1)),

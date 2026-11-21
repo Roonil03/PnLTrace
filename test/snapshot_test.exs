@@ -57,7 +57,11 @@ defmodule Pnltrace.SnapshotTest do
 
   test "CLI reports malformed arguments without a snapshot" do
     assert {:error, _} = Pnltrace.CLI.run(["capture"])
-    assert {:error, _} = Pnltrace.CLI.run(["capture", "--kernel", "a", "--kernel", "b"])
+
+    assert {:error, duplicate_error} =
+             Pnltrace.CLI.run(["capture", "--kernel", "a", "--kernel", "b"])
+
+    assert duplicate_error =~ "duplicate options"
     assert {:ok, usage} = Pnltrace.CLI.run(["--help"])
     assert usage =~ "pnltrace capture"
   end
