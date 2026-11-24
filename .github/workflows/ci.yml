@@ -6,7 +6,11 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: erlef/setup-beam@v1
@@ -16,18 +20,16 @@ jobs:
       - name: Build and test C++ kernel
         run: |
           cmake -S kernel -B build -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --parallel
-          ctest --test-dir build --output-on-failure
+          cmake --build build --config Release --parallel
+          ctest --test-dir build -C Release --output-on-failure
       - name: Format, compile and test Elixir
         env:
-          PNLTRACE_KERNEL: ${{ github.workspace }}/build/pnltrace-kernel
+          PNLTRACE_KERNEL: ${{ github.workspace }}/build/${{ runner.os == 'Windows' && 'Release/pnltrace-kernel.exe' || 'pnltrace-kernel' }}
         run: |
           mix format --check-formatted
           mix compile --warnings-as-errors
+          mix test --exclude integration
           mix test
           mix escript.build
-      - name: CLI capture and replay
-        run: |
-          snapshot=$(./pnltrace capture --input examples/trades.tsv --kernel ./build/pnltrace-kernel --store /tmp/pnltrace-snapshots)
-          ./pnltrace replay "$snapshot" --kernel ./build/pnltrace-kernel --store /tmp/pnltrace-snapshots > /tmp/replayed.json
-          cmp /tmp/replayed.json "/tmp/pnltrace-snapshots/$snapshot/result.json"
+      - name: Check the installed command line interface
+        run: python test/cli_roundtrip.py

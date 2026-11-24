@@ -1,0 +1,66 @@
+"""Run from the repository root after building the kernel and the escript."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+
+def run(*args, success=True):
+    proc = subprocess.run(
+        ["escript", "pnltrace", *args], capture_output=True, check=False
+    )
+    if success:
+        assert proc.returncode == 0, proc.stderr
+        return proc.stdout
+    assert proc.returncode != 0 and not proc.stdout and proc.stderr, proc
+    return proc.stderr
+
+
+def main():
+    binary = Path("build") / (
+        "Release/pnltrace-kernel.exe" if os.name == "nt" else "pnltrace-kernel"
+    )
+    with tempfile.TemporaryDirectory(prefix="pnltrace cli ") as directory:
+        root = Path(directory)
+        kernel = root / binary.name
+        shutil.copy2(binary, kernel)
+        ledger = root / "example input.tsv"
+        shutil.copyfile("examples/trades.tsv", ledger)
+        store = root / "saved runs"
+        options = ["--kernel", kernel, "--store", store]
+        capture = ["capture", "--input", ledger, *options]
+        snapshot_id = run(*capture).decode("ascii").strip()
+        assert re.fullmatch("[0-9a-f]{64}", snapshot_id)
+        snapshot = store / snapshot_id
+        metadata_path = snapshot / "metadata.json"
+        original_metadata = metadata_path.read_bytes()
+        assert run(*capture).decode("ascii").strip() == snapshot_id
+        assert metadata_path.read_bytes() == original_metadata
+
+        result_file = snapshot / "result.json"
+        saved = result_file.read_bytes()
+        replay = ["replay", snapshot_id, *options]
+        assert run(*replay) == saved
+        result = json.loads(saved)
+        assert (result["recorded_pnl"], result["explained_pnl"], result["residual"]) == (1460, 1460, 0)
+        meta = json.loads(original_metadata)
+        digests = [hashlib.sha256(path.read_bytes()).hexdigest() for path in
+                   (snapshot / "input.tsv", kernel, result_file)]
+        assert digests == [meta[key] for key in ("input_sha256", "kernel_sha256", "result_sha256")]
+        identity = ("\n".join(["pnltrace-snapshot-v1", *digests]) + "\n").encode("ascii")
+        assert hashlib.sha256(identity).hexdigest() == snapshot_id
+
+        result_file.write_bytes(saved + b" ")
+        run(*replay, success=False)
+        result_file.write_bytes(saved)
+        with kernel.open("ab") as stream:
+            stream.write(b"changed executable")
+        run(*replay, success=False)
+
+
+if __name__ == "__main__":
+    main()
