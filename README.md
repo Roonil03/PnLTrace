@@ -45,7 +45,8 @@ For each position and fill:
 - Execution P&L = fill signed quantity × (reference price − fill price).
 - Net execution P&L = execution P&L − fees.
 - Explained P&L = position P&L + signal P&L + net execution P&L.
-- Residual = recorded P&L − explained P&L.
+
+For the whole ledger, total explained P&L is the sum of position explained P&L, and residual = recorded P&L − total explained P&L. Recorded P&L and residual are top-level values.
 
 The output includes `calculation_version`, `recorded_pnl`, `explained_pnl`, `residual`, `components`, and position, signal and fill detail arrays. The decomposition is an accounting identity under the supplied reference prices, not a causal estimate of a strategy's performance. A residual identifies an amount outside the supplied explanation and should be investigated, not silently allocated.
 
