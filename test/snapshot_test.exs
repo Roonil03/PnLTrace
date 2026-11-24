@@ -25,6 +25,7 @@ defmodule Pnltrace.SnapshotTest do
     id = Pnltrace.capture!(input, kernel, directory)
     assert id == Pnltrace.capture!(input, kernel, directory)
     snapshot = Path.join(directory, id)
+    assert Enum.sort(File.ls!(snapshot)) == ["input.tsv", "metadata.json", "result.json"]
     result = Pnltrace.replay!(id, kernel, directory) |> JSON.decode!()
     assert result["explained_pnl"] == 1460
     assert result["residual"] == 0
@@ -195,6 +196,41 @@ defmodule Pnltrace.SnapshotTest do
 
     assert File.ls!(store) == [id]
     assert Pnltrace.replay!(id, kernel, store) == saved
+  end
+
+  @tag :integration
+  test "kernel calculation failures retain their status and leave no staging files", %{
+    directory: directory
+  } do
+    input = Path.join(directory, "overflow.tsv")
+    store = Path.join(directory, "failed-store")
+    File.write!(input, "V\t1\t0\nP\tA\ts\ta\t9223372036854775807\t0\t2\n")
+
+    assert_raise ArgumentError, "kernel exited with status 1", fn ->
+      Pnltrace.capture!(input, kernel!(), store)
+    end
+
+    assert File.ls!(store) == []
+  end
+
+  @tag :integration
+  @tag skip: not match?({:win32, _}, :os.type())
+  test "Windows kernel transport treats paths with shell metacharacters literally", %{
+    directory: directory
+  } do
+    literal = Path.join(directory, "literal & (quotes') !%PATH% $ ;")
+    File.mkdir!(literal)
+    kernel = Path.join(literal, "kernel & (literal).exe")
+    File.cp!(kernel!(), kernel)
+    input = Path.join(literal, "input & (literal).tsv")
+    File.cp!(Path.expand("examples/trades.tsv"), input)
+    store = Path.join(literal, "store & (literal)")
+    id = Pnltrace.capture!(input, kernel, store)
+    snapshot = Path.join(store, id)
+    saved = File.read!(Path.join(snapshot, "result.json"))
+    assert Pnltrace.replay!(id, kernel, store) == saved
+    assert JSON.decode!(saved)["explained_pnl"] == 1460
+    assert Enum.sort(File.ls!(snapshot)) == ["input.tsv", "metadata.json", "result.json"]
   end
 
   @tag :integration

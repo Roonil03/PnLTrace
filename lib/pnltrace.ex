@@ -180,40 +180,7 @@ defmodule Pnltrace do
 
   defp utc_timestamp?(_), do: false
 
-  defp calculate!(kernel, input) do
-    port =
-      Port.open({:spawn_executable, String.to_charlist(kernel)}, [
-        :binary,
-        :use_stdio,
-        :exit_status,
-        :eof,
-        :hide,
-        args: [Path.expand(input)]
-      ])
-
-    {output, status} =
-      try do
-        collect_output(port, [], nil, false)
-      after
-        Port.close(port)
-      end
-
-    unless status == 0, do: raise(ArgumentError, "kernel exited with status #{status}")
-    output
-  end
-
-  defp collect_output(_port, chunks, status, true) when is_integer(status),
-    do: {chunks |> Enum.reverse() |> IO.iodata_to_binary(), status}
-
-  defp collect_output(port, chunks, status, eof?) do
-    # Windows may report process exit before the pipe reader delivers its final data.
-    # EOF follows all stdout data; retain both signals regardless of their arrival order.
-    receive do
-      {^port, {:data, chunk}} -> collect_output(port, [chunk | chunks], status, eof?)
-      {^port, {:exit_status, exit_status}} -> collect_output(port, chunks, exit_status, eof?)
-      {^port, :eof} -> collect_output(port, chunks, status, true)
-    end
-  end
+  defp calculate!(kernel, input), do: Pnltrace.Kernel.run!(kernel, input)
 
   defp snapshot_id(input_hash, kernel_hash, result_hash),
     do:
