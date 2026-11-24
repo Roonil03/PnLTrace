@@ -25,6 +25,7 @@ defmodule Pnltrace.SnapshotTest do
     id = Pnltrace.capture!(input, kernel, directory)
     assert id == Pnltrace.capture!(input, kernel, directory)
     snapshot = Path.join(directory, id)
+    assert Enum.sort(File.ls!(snapshot)) == ["input.tsv", "metadata.json", "result.json"]
     result = Pnltrace.replay!(id, kernel, directory) |> JSON.decode!()
     assert result["explained_pnl"] == 1460
     assert result["residual"] == 0
@@ -107,7 +108,11 @@ defmodule Pnltrace.SnapshotTest do
   end
 
   test "CLI reports malformed arguments without a snapshot" do
-    assert {:error, _} = Pnltrace.CLI.run(["capture"])
+    assert {:error, missing_error} = Pnltrace.CLI.run(["capture"])
+    assert missing_error =~ "missing required --kernel"
+
+    assert {:error, missing_error} = Pnltrace.CLI.run(["capture", "--kernel", "kernel"])
+    assert missing_error =~ "missing required --input"
 
     assert {:error, duplicate_error} =
              Pnltrace.CLI.run(["capture", "--kernel", "a", "--kernel", "b"])
@@ -115,5 +120,347 @@ defmodule Pnltrace.SnapshotTest do
     assert duplicate_error =~ "duplicate options"
     assert {:ok, usage} = Pnltrace.CLI.run(["--help"])
     assert usage =~ "pnltrace capture"
+
+    for args <- [
+          ["capture", "--unknown", "value"],
+          ["capture", "--kernel"],
+          ["replay", "id", "--kernel", "kernel", "--input", "input"],
+          ["capture", "extra", "--kernel", "kernel"]
+        ] do
+      assert {:error, _} = Pnltrace.CLI.run(args)
+    end
   end
+
+  @tag :integration
+  test "concurrent capture publishes one complete snapshot and preserves capture time", %{
+    directory: store
+  } do
+    kernel = kernel!()
+    input = Path.expand("examples/trades.tsv")
+
+    ids =
+      1..12
+      |> Task.async_stream(fn _ -> Pnltrace.capture!(input, kernel, store) end,
+        max_concurrency: 12,
+        timeout: 30_000
+      )
+      |> Enum.map(fn {:ok, id} -> id end)
+
+    assert [id] = Enum.uniq(ids)
+    assert File.ls!(store) == [id]
+    snapshot = Path.join(store, id)
+    metadata_path = Path.join(snapshot, "metadata.json")
+    metadata_bytes = File.read!(metadata_path)
+    metadata = JSON.decode!(metadata_bytes)
+    assert {:ok, _, 0} = DateTime.from_iso8601(metadata["created_at"])
+    assert id == Pnltrace.capture!(input, kernel, store)
+    assert File.read!(metadata_path) == metadata_bytes
+    assert Pnltrace.replay!(id, kernel, store) == File.read!(Path.join(snapshot, "result.json"))
+  end
+
+  @tag :integration
+  test "concurrent capture drains complete large kernel output before accepting process exit", %{
+    directory: directory
+  } do
+    kernel = kernel!()
+    store = Path.join(directory, "large-output-store")
+    input = Path.join(directory, "large-input.tsv")
+
+    positions =
+      Enum.map_join(1..300, fn i -> "P\tI#{i}\ts\ta\t1\t100\t101\n" end)
+
+    fills =
+      Enum.map_join(1..300, fn i -> "T\tI#{i}\ts\ta\tf#{i}\t1\t100\t100\t0\n" end)
+
+    File.write!(input, "V\t1\t600\n" <> positions <> fills)
+    id = Pnltrace.capture!(input, kernel, store)
+    saved = File.read!(Path.join([store, id, "result.json"]))
+    assert byte_size(saved) > 65_536
+    parsed = JSON.decode!(saved)
+    assert parsed["explained_pnl"] == 600
+    assert parsed["residual"] == 0
+    assert length(parsed["positions"]) == 300
+    assert length(parsed["fills"]) == 300
+
+    for _round <- 1..3 do
+      ids =
+        1..12
+        |> Task.async_stream(fn _ -> Pnltrace.capture!(input, kernel, store) end,
+          max_concurrency: 12,
+          timeout: 30_000
+        )
+        |> Enum.map(fn {:ok, captured} -> captured end)
+
+      assert Enum.uniq(ids) == [id]
+    end
+
+    assert File.ls!(store) == [id]
+    assert Pnltrace.replay!(id, kernel, store) == saved
+  end
+
+  @tag :integration
+  test "kernel calculation failures retain their status and leave no staging files", %{
+    directory: directory
+  } do
+    input = Path.join(directory, "overflow.tsv")
+    store = Path.join(directory, "failed-store")
+    File.write!(input, "V\t1\t0\nP\tA\ts\ta\t9223372036854775807\t0\t2\n")
+
+    assert_raise ArgumentError, "kernel exited with status 1", fn ->
+      Pnltrace.capture!(input, kernel!(), store)
+    end
+
+    assert File.ls!(store) == []
+  end
+
+  @tag :integration
+  @tag skip: not match?({:win32, _}, :os.type())
+  test "Windows kernel transport treats paths with shell metacharacters literally", %{
+    directory: directory
+  } do
+    literal = Path.join(directory, "literal & (quotes') !%PATH% $ ;")
+    File.mkdir!(literal)
+    kernel = Path.join(literal, "kernel & (literal).exe")
+    File.cp!(kernel!(), kernel)
+    input = Path.join(literal, "input & (literal).tsv")
+    File.cp!(Path.expand("examples/trades.tsv"), input)
+    store = Path.join(literal, "store & (literal)")
+    id = Pnltrace.capture!(input, kernel, store)
+    snapshot = Path.join(store, id)
+    saved = File.read!(Path.join(snapshot, "result.json"))
+    assert Pnltrace.replay!(id, kernel, store) == saved
+    assert JSON.decode!(saved)["explained_pnl"] == 1460
+    assert Enum.sort(File.ls!(snapshot)) == ["input.tsv", "metadata.json", "result.json"]
+  end
+
+  @tag :integration
+  test "capture never repairs or overwrites a damaged existing snapshot", %{directory: store} do
+    kernel = kernel!()
+    input = Path.expand("examples/trades.tsv")
+    id = Pnltrace.capture!(input, kernel, store)
+    snapshot = Path.join(store, id)
+    result_path = Path.join(snapshot, "result.json")
+    File.write!(result_path, "damaged")
+
+    assert_raise ArgumentError, ~r/checksum/, fn -> Pnltrace.capture!(input, kernel, store) end
+    assert File.read!(result_path) == "damaged"
+    assert File.ls!(store) == [id]
+
+    File.rm_rf!(snapshot)
+    File.mkdir!(snapshot)
+    assert_raise File.Error, fn -> Pnltrace.capture!(input, kernel, store) end
+    assert File.ls!(snapshot) == []
+    assert File.ls!(store) == [id]
+
+    File.rmdir!(snapshot)
+    File.write!(snapshot, "existing file")
+
+    assert_raise ArgumentError, ~r/snapshot path/, fn ->
+      Pnltrace.capture!(input, kernel, store)
+    end
+
+    assert File.read!(snapshot) == "existing file"
+  end
+
+  @tag :integration
+  test "replay validates all required metadata, hashes, identities and versions", %{
+    directory: store
+  } do
+    kernel = kernel!()
+    id = Pnltrace.capture!(Path.expand("examples/trades.tsv"), kernel, store)
+    metadata_path = Path.join([store, id, "metadata.json"])
+    original = metadata_path |> File.read!() |> JSON.decode!()
+
+    mutations = [
+      Map.delete(original, "created_at"),
+      Map.put(original, "created_at", "not a timestamp"),
+      Map.put(original, "created_at", "2026-01-01T00:00:00+01:00"),
+      Map.put(original, "created_at", 1),
+      Map.put(original, "snapshot_version", 2),
+      Map.put(original, "snapshot_version", "1"),
+      Map.put(original, "calculation_version", "2"),
+      Map.put(original, "calculation_version", 1),
+      Map.put(original, "snapshot_id", String.duplicate("0", 64)),
+      Map.put(original, "input_sha256", String.duplicate("0", 64)),
+      Map.put(original, "result_sha256", String.duplicate("0", 64)),
+      Map.put(original, "kernel_sha256", String.duplicate("0", 64)),
+      Map.put(original, "input_sha256", nil),
+      Map.put(original, "result_sha256", String.duplicate("A", 64))
+    ]
+
+    for metadata <- mutations do
+      File.write!(metadata_path, JSON.encode(metadata))
+      assert_raise ArgumentError, fn -> Pnltrace.replay!(id, kernel, store) end
+    end
+
+    File.write!(metadata_path, JSON.encode(original))
+    other_id = String.duplicate("0", 64)
+    File.rename!(Path.join(store, id), Path.join(store, other_id))
+
+    assert_raise ArgumentError, ~r/identity/, fn ->
+      Pnltrace.replay!(other_id, kernel, store)
+    end
+  end
+
+  @tag :integration
+  @tag skip: match?({:win32, _}, :os.type())
+  test "snapshot symlinks are rejected instead of following substituted paths", %{
+    directory: directory
+  } do
+    kernel = kernel!()
+    store = Path.join(directory, "store")
+    id = Pnltrace.capture!(Path.expand("examples/trades.tsv"), kernel, store)
+    snapshot = Path.join(store, id)
+    result_path = Path.join(snapshot, "result.json")
+    outside = Path.join(directory, "result.json")
+    File.rename!(result_path, outside)
+    File.ln_s!(outside, result_path)
+
+    assert_raise ArgumentError, ~r/snapshot path/, fn -> Pnltrace.replay!(id, kernel, store) end
+
+    assert_raise ArgumentError, ~r/snapshot path/, fn ->
+      Pnltrace.capture!(Path.expand("examples/trades.tsv"), kernel, store)
+    end
+
+    File.rm!(result_path)
+    File.rename!(outside, result_path)
+    outside_snapshot = Path.join(directory, "snapshot")
+    File.rename!(snapshot, outside_snapshot)
+    File.ln_s!(outside_snapshot, snapshot)
+    assert_raise ArgumentError, ~r/snapshot path/, fn -> Pnltrace.replay!(id, kernel, store) end
+  end
+
+  @tag :integration
+  @tag skip: match?({:win32, _}, :os.type())
+  test "capture detects input or executable changes during calculation and cleans staging", %{
+    directory: directory
+  } do
+    kernel = kernel!()
+    store = Path.join(directory, "store")
+
+    for {name, suffix, message} <- [
+          {"input", "printf 'changed' > \"$1\"\n", ~r/input changed/},
+          {"kernel", "printf '\\n# changed\\n' >> \"$0\"\n", ~r/kernel changed/}
+        ] do
+      wrapper = shell_kernel!(directory, name, shell_quote(kernel) <> " \"$1\"\n" <> suffix)
+
+      assert_raise ArgumentError, message, fn ->
+        Pnltrace.capture!(Path.expand("examples/trades.tsv"), wrapper, store)
+      end
+
+      assert File.ls!(store) == []
+    end
+  end
+
+  @tag :integration
+  @tag skip: match?({:win32, _}, :os.type())
+  test "replay rejects valid but byte-different output and protects saved input", %{
+    directory: directory
+  } do
+    kernel = kernel!()
+    store = Path.join(directory, "store")
+    mode = Path.join(directory, "mode")
+    File.write!(mode, "capture")
+
+    wrapper =
+      shell_kernel!(directory, "controlled-kernel", """
+      #{shell_quote(kernel)} "$1"
+      case "$(cat #{shell_quote(mode)})" in
+        different) printf '\\n' ;;
+        mutate) printf 'changed' > "$1" ;;
+      esac
+      """)
+
+    id = Pnltrace.capture!(Path.expand("examples/trades.tsv"), wrapper, store)
+    saved_input = File.read!(Path.join([store, id, "input.tsv"]))
+    File.write!(mode, "different")
+    assert_raise ArgumentError, ~r/replay differs/, fn -> Pnltrace.replay!(id, wrapper, store) end
+    File.write!(mode, "mutate")
+    assert_raise ArgumentError, ~r/input changed/, fn -> Pnltrace.replay!(id, wrapper, store) end
+    assert File.read!(Path.join([store, id, "input.tsv"])) == saved_input
+    assert File.ls!(store) == [id]
+  end
+
+  @tag :integration
+  @tag skip: :os.type() != {:unix, :linux}
+  test "replay restricts temporary access while capture preserves store sharing", %{
+    directory: directory
+  } do
+    kernel = kernel!()
+    store = Path.join(directory, "private-store")
+    File.mkdir!(store)
+    File.chmod!(store, 0o700)
+    control = Path.join(store, "inherited-mode")
+    File.mkdir!(control)
+    capture_mode = Bitwise.band(File.stat!(control).mode, 0o777)
+    File.rmdir!(control)
+    modes = Path.join(directory, "staging-modes")
+    inputs = Path.join(directory, "staging-inputs")
+
+    wrapper =
+      shell_kernel!(directory, "permission-kernel", """
+      stat -c '%a' "$(dirname "$1")" >> #{shell_quote(modes)}
+      printf '%s\\n' "$1" >> #{shell_quote(inputs)}
+      exec #{shell_quote(kernel)} "$1"
+      """)
+
+    id = Pnltrace.capture!(Path.expand("examples/trades.tsv"), wrapper, store)
+    saved = File.read!(Path.join([store, id, "result.json"]))
+    assert Pnltrace.replay!(id, wrapper, store) == saved
+    assert File.read!(modes) |> String.split() == [Integer.to_string(capture_mode, 8), "700"]
+    assert Bitwise.band(File.stat!(Path.join(store, id)).mode, 0o777) == capture_mode
+    [capture_input, replay_input] = File.read!(inputs) |> String.split("\n", trim: true)
+    refute File.exists?(Path.dirname(capture_input))
+    refute File.exists?(Path.dirname(replay_input))
+  end
+
+  @tag :integration
+  @tag skip: match?({:win32, _}, :os.type())
+  test "CLI surfaces filesystem and kernel failures without publishing", %{directory: directory} do
+    store = Path.join(directory, "store")
+    input = Path.expand("examples/trades.tsv")
+    failed = shell_kernel!(directory, "failed-kernel", "exit 7\n")
+    invalid = shell_kernel!(directory, "invalid-kernel", "printf '{}\\n'\n")
+
+    for kernel <- [failed, invalid, Path.join(directory, "missing-kernel")] do
+      assert {:error, message} =
+               Pnltrace.CLI.run([
+                 "capture",
+                 "--input",
+                 input,
+                 "--kernel",
+                 kernel,
+                 "--store",
+                 store
+               ])
+
+      assert is_binary(message) and byte_size(message) > 0
+      assert not File.exists?(store) or File.ls!(store) == []
+    end
+
+    assert {:error, _} =
+             Pnltrace.CLI.run([
+               "capture",
+               "--input",
+               Path.join(directory, "missing-input"),
+               "--kernel",
+               kernel!(),
+               "--store",
+               store
+             ])
+
+    assert {:error, _} =
+             Pnltrace.CLI.run(["replay", "../escape", "--kernel", kernel!(), "--store", store])
+  end
+
+  defp kernel!, do: System.get_env("PNLTRACE_KERNEL") || raise("set PNLTRACE_KERNEL")
+
+  defp shell_kernel!(directory, name, body) do
+    path = Path.join(directory, name)
+    File.write!(path, "#!/bin/sh\n" <> String.replace(body, "\r\n", "\n"))
+    File.chmod!(path, 0o700)
+    path
+  end
+
+  defp shell_quote(path), do: "'" <> String.replace(path, "'", "'\\''") <> "'"
 end

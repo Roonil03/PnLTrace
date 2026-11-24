@@ -3,7 +3,12 @@ defmodule Pnltrace.JSON do
   # Small strict JSON codec: no external runtime dependencies, no atom creation.
   def encode(value) when is_map(value) do
     "{" <>
-      (value |> Enum.sort() |> Enum.map_join(",", fn {k, v} -> encode(k) <> ":" <> encode(v) end)) <>
+      (value
+       |> Enum.sort()
+       |> Enum.map_join(",", fn {k, v} ->
+         unless is_binary(k), do: raise(ArgumentError, "JSON object keys must be strings")
+         encode(k) <> ":" <> encode(v)
+       end)) <>
       "}"
   end
 
@@ -14,6 +19,8 @@ defmodule Pnltrace.JSON do
   def encode(nil), do: "null"
 
   def encode(value) when is_binary(value) do
+    unless String.valid?(value), do: raise(ArgumentError, "JSON strings must be valid UTF-8")
+
     escaped =
       for <<c::utf8 <- value>>, into: "" do
         case c do
@@ -28,6 +35,7 @@ defmodule Pnltrace.JSON do
   end
 
   def decode!(text) do
+    unless is_binary(text) and String.valid?(text), do: raise(ArgumentError, "invalid JSON UTF-8")
     {value, rest} = value(skip(text))
     if skip(rest) != "", do: raise(ArgumentError, "trailing JSON data")
     value

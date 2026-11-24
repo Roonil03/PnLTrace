@@ -6,6 +6,14 @@ if(NOT code EQUAL 0 OR NOT error STREQUAL "" OR
    NOT output MATCHES "^\\{\"calculation_version\":\"1\",\"recorded_pnl\":100,\"explained_pnl\":100,\"residual\":0,")
   message(FATAL_ERROR "valid file failed: code=${code}; output=${output}; error=${error}")
 endif()
+if(NOT output MATCHES "}\n$" OR output MATCHES "\n.+")
+  message(FATAL_ERROR "success must be one compact JSON object followed by one newline")
+endif()
+execute_process(COMMAND "${KERNEL}"
+  RESULT_VARIABLE code OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT code EQUAL 2 OR NOT output STREQUAL "" OR NOT error MATCHES "usage:")
+  message(FATAL_ERROR "missing argument contract failed")
+endif()
 execute_process(COMMAND "${KERNEL}" "${TEST_DIR}/valid.tsv" extra
   RESULT_VARIABLE code OUTPUT_VARIABLE output ERROR_VARIABLE error)
 if(NOT code EQUAL 2 OR NOT output STREQUAL "" OR NOT error MATCHES "usage:")
@@ -28,4 +36,12 @@ execute_process(COMMAND "${KERNEL}" "${TEST_DIR}/overflow.tsv"
 if(NOT code EQUAL 1 OR NOT output STREQUAL "" OR NOT error MATCHES "overflow")
   message(FATAL_ERROR "overflow contract failed")
 endif()
+foreach(ending IN ITEMS "\n\n" "\r")
+  file(WRITE "${TEST_DIR}/bad-ending.tsv" "V\t1\t0${ending}")
+  execute_process(COMMAND "${KERNEL}" "${TEST_DIR}/bad-ending.tsv"
+    RESULT_VARIABLE code OUTPUT_VARIABLE output ERROR_VARIABLE error)
+  if(NOT code EQUAL 1 OR NOT output STREQUAL "" OR error STREQUAL "")
+    message(FATAL_ERROR "invalid final newline accepted or produced partial JSON")
+  endif()
+endforeach()
 message(STATUS "CLI contract checks passed")

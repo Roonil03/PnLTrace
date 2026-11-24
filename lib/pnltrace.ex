@@ -7,17 +7,17 @@ defmodule Pnltrace do
     canonical = input |> File.read!() |> Canonical.normalize!()
     kernel = Path.expand(kernel)
     kernel_hash = file_hash!(kernel)
+    store = Path.expand(store)
     File.mkdir_p!(store)
-
-    stage =
-      Path.join(store, ".capture-" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower))
-
-    File.mkdir!(stage)
+    stage = temporary_directory!(store, ".capture-")
 
     try do
       input_path = Path.join(stage, "input.tsv")
       File.write!(input_path, canonical, [:exclusive])
       result = calculate!(kernel, input_path)
+
+      unless File.read!(input_path) == canonical,
+        do: raise(ArgumentError, "input changed during calculation")
 
       if file_hash!(kernel) != kernel_hash,
         do: raise(ArgumentError, "kernel changed during calculation")
@@ -40,19 +40,7 @@ defmodule Pnltrace do
       File.write!(Path.join(stage, "result.json"), result, [:exclusive])
       File.write!(Path.join(stage, "metadata.json"), JSON.encode(metadata) <> "\n", [:exclusive])
       destination = Path.join(store, id)
-      # rename is atomic on a single filesystem; an existing snapshot is verified and reused.
-      case File.rename(stage, destination) do
-        :ok ->
-          :ok
-
-        {:error, reason} when reason in [:eexist, :enotempty, :eacces] ->
-          if File.dir?(destination),
-            do: verify!(destination, kernel),
-            else: raise(File.Error, reason: reason, action: "publish snapshot", path: destination)
-
-        {:error, reason} ->
-          raise File.Error, reason: reason, action: "publish snapshot", path: destination
-      end
+      publish!(stage, destination, kernel)
 
       id
     after
@@ -61,24 +49,50 @@ defmodule Pnltrace do
   end
 
   def replay!(id, kernel, store) do
-    unless Regex.match?(~r/\A[0-9a-f]{64}\z/, id), do: raise(ArgumentError, "invalid snapshot ID")
+    unless sha256?(id), do: raise(ArgumentError, "invalid snapshot ID")
+    store = Path.expand(store)
+    kernel = Path.expand(kernel)
     directory = Path.join(store, id)
-    {metadata, saved} = verify!(directory, kernel)
-    result = calculate!(Path.expand(kernel), Path.join(directory, "input.tsv"))
-    Result.validate!(result, File.read!(Path.join(directory, "input.tsv")))
+    {metadata, input, saved} = verify!(directory, kernel)
+    stage = temporary_directory!(System.tmp_dir!(), "pnltrace-replay-", true)
 
-    if file_hash!(kernel) != metadata["kernel_sha256"],
-      do: raise(ArgumentError, "kernel changed during replay")
+    try do
+      # Run against the bytes just verified, without exposing the saved input to the executable.
+      input_path = Path.join(stage, "input.tsv")
+      File.write!(input_path, input, [:exclusive])
+      result = calculate!(kernel, input_path)
+      Result.validate!(result, input)
 
-    unless result == saved, do: raise(ArgumentError, "replay differs from saved result")
-    result
+      unless File.read!(input_path) == input,
+        do: raise(ArgumentError, "input changed during replay")
+
+      if file_hash!(kernel) != metadata["kernel_sha256"],
+        do: raise(ArgumentError, "kernel changed during replay")
+
+      unless result == saved, do: raise(ArgumentError, "replay differs from saved result")
+      saved
+    after
+      File.rm_rf!(stage)
+    end
   end
 
   defp verify!(directory, kernel) do
+    require_type!(directory, :directory)
+
+    Enum.each(["metadata.json", "input.tsv", "result.json"], fn name ->
+      require_type!(Path.join(directory, name), :regular)
+    end)
+
     metadata = directory |> Path.join("metadata.json") |> File.read!() |> JSON.decode!()
 
-    unless is_map(metadata) and metadata["snapshot_version"] == @metadata_version,
+    unless is_map(metadata) and metadata["snapshot_version"] === @metadata_version,
       do: raise(ArgumentError, "unsupported snapshot metadata")
+
+    unless Enum.all?(
+             ["snapshot_id", "input_sha256", "kernel_sha256", "result_sha256"],
+             &sha256?(metadata[&1])
+           ) and utc_timestamp?(metadata["created_at"]),
+           do: raise(ArgumentError, "invalid snapshot metadata")
 
     input = File.read!(Path.join(directory, "input.tsv"))
     result = File.read!(Path.join(directory, "result.json"))
@@ -103,14 +117,70 @@ defmodule Pnltrace do
     unless metadata["calculation_version"] == parsed["calculation_version"],
       do: raise(ArgumentError, "calculation version mismatch")
 
-    {metadata, result}
+    {metadata, input, result}
   end
 
-  defp calculate!(kernel, input) do
-    {output, status} = System.cmd(kernel, [Path.expand(input)])
-    unless status == 0, do: raise(ArgumentError, "kernel exited with status #{status}")
-    output
+  defp publish!(stage, destination, kernel) do
+    # Check existing paths first: POSIX rename can replace an empty directory. Concurrent
+    # captures publish complete, nonempty directories, so a competing rename fails safely.
+    case File.lstat(destination) do
+      {:ok, _} ->
+        verify!(destination, kernel)
+
+      {:error, :enoent} ->
+        case File.rename(stage, destination) do
+          :ok ->
+            :ok
+
+          {:error, reason} when reason in [:eexist, :enotempty, :eacces] ->
+            verify!(destination, kernel)
+
+          {:error, reason} ->
+            raise File.Error, reason: reason, action: "publish snapshot", path: destination
+        end
+
+      {:error, reason} ->
+        raise File.Error, reason: reason, action: "publish snapshot", path: destination
+    end
   end
+
+  defp temporary_directory!(store, prefix, private? \\ false) do
+    path = Path.join(store, prefix <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower))
+    File.mkdir!(path)
+
+    try do
+      # Replay uses shared temporary storage; preserve capture/store sharing and Windows ACLs.
+      if private? and match?({:unix, _}, :os.type()) do
+        File.chmod!(path, 0o700)
+      end
+
+      path
+    rescue
+      error ->
+        File.rm_rf!(path)
+        reraise error, __STACKTRACE__
+    end
+  end
+
+  defp require_type!(path, type) do
+    case File.lstat!(path) do
+      %File.Stat{type: ^type} -> :ok
+      _ -> raise ArgumentError, "invalid snapshot path: #{path}"
+    end
+  end
+
+  defp sha256?(value), do: is_binary(value) and Regex.match?(~r/\A[0-9a-f]{64}\z/, value)
+
+  defp utc_timestamp?(value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, datetime, 0} -> DateTime.to_iso8601(datetime) == value
+      _ -> false
+    end
+  end
+
+  defp utc_timestamp?(_), do: false
+
+  defp calculate!(kernel, input), do: Pnltrace.Kernel.run!(kernel, input)
 
   defp snapshot_id(input_hash, kernel_hash, result_hash),
     do:
