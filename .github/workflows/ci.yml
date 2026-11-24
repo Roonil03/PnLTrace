@@ -22,14 +22,17 @@ jobs:
           cmake -S kernel -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --config Release --parallel
           ctest --test-dir build -C Release --output-on-failure
-      - name: Format, compile and test Elixir
+      - name: Check Elixir formatting
+        run: mix format --check-formatted
+      - name: Compile Elixir
+        run: mix compile --warnings-as-errors
+      - name: Run Elixir unit tests
+        run: mix test --exclude integration
+      - name: Run the full Elixir suite
         env:
           PNLTRACE_KERNEL: ${{ github.workspace }}/build/${{ runner.os == 'Windows' && 'Release/pnltrace-kernel.exe' || 'pnltrace-kernel' }}
-        run: |
-          mix format --check-formatted
-          mix compile --warnings-as-errors
-          mix test --exclude integration
-          mix test
-          mix escript.build
+        run: mix test
+      - name: Build the CLI
+        run: mix escript.build
       - name: Check the installed command line interface
         run: python test/cli_roundtrip.py
