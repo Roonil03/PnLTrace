@@ -32,13 +32,13 @@ defmodule Pnltrace.CLI do
            Enum.any?(Keyword.keys(options), &(length(Keyword.get_values(options, &1)) != 1)),
          do: raise(ArgumentError, "invalid or duplicate options\n" <> @usage)
 
-      kernel = Keyword.fetch!(options, :kernel)
+      kernel = required_option!(options, :kernel)
       store = options |> Keyword.get(:store, "snapshots") |> Path.expand()
 
       output =
         case positional do
           ["capture"] ->
-            Pnltrace.capture!(Keyword.fetch!(options, :input), kernel, store) <> "\n"
+            Pnltrace.capture!(required_option!(options, :input), kernel, store) <> "\n"
 
           ["replay", id] ->
             if Keyword.has_key?(options, :input),
@@ -53,6 +53,13 @@ defmodule Pnltrace.CLI do
       {:ok, output}
     rescue
       error -> {:error, Exception.message(error)}
+    end
+  end
+
+  defp required_option!(options, name) do
+    case Keyword.fetch(options, name) do
+      {:ok, value} -> value
+      :error -> raise ArgumentError, "missing required --#{name} option\n" <> @usage
     end
   end
 end
