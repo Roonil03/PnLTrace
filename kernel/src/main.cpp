@@ -16,7 +16,7 @@ int main(int argc, char* argv[]) {
             return 1;
         }
         const auto result = pnltrace::attribute(input);
-        std::cout << result << '\n';
+        std::cout << result << '\n' << std::flush;
         return std::cout ? 0 : 1;
     } catch (const std::exception& error) {
         std::cerr << "error: " << error.what() << '\n';

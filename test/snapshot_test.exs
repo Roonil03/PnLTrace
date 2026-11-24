@@ -158,6 +158,46 @@ defmodule Pnltrace.SnapshotTest do
   end
 
   @tag :integration
+  test "concurrent capture drains complete large kernel output before accepting process exit", %{
+    directory: directory
+  } do
+    kernel = kernel!()
+    store = Path.join(directory, "large-output-store")
+    input = Path.join(directory, "large-input.tsv")
+
+    positions =
+      Enum.map_join(1..300, fn i -> "P\tI#{i}\ts\ta\t1\t100\t101\n" end)
+
+    fills =
+      Enum.map_join(1..300, fn i -> "T\tI#{i}\ts\ta\tf#{i}\t1\t100\t100\t0\n" end)
+
+    File.write!(input, "V\t1\t600\n" <> positions <> fills)
+    id = Pnltrace.capture!(input, kernel, store)
+    saved = File.read!(Path.join([store, id, "result.json"]))
+    assert byte_size(saved) > 65_536
+    parsed = JSON.decode!(saved)
+    assert parsed["explained_pnl"] == 600
+    assert parsed["residual"] == 0
+    assert length(parsed["positions"]) == 300
+    assert length(parsed["fills"]) == 300
+
+    for _round <- 1..3 do
+      ids =
+        1..12
+        |> Task.async_stream(fn _ -> Pnltrace.capture!(input, kernel, store) end,
+          max_concurrency: 12,
+          timeout: 30_000
+        )
+        |> Enum.map(fn {:ok, captured} -> captured end)
+
+      assert Enum.uniq(ids) == [id]
+    end
+
+    assert File.ls!(store) == [id]
+    assert Pnltrace.replay!(id, kernel, store) == saved
+  end
+
+  @tag :integration
   test "capture never repairs or overwrites a damaged existing snapshot", %{directory: store} do
     kernel = kernel!()
     input = Path.expand("examples/trades.tsv")
