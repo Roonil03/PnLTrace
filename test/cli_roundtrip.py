@@ -25,7 +25,9 @@ def run(*args, success=True):
 
 
 def main():
-    assert run("capture", success=False).strip() == b"pnltrace: missing required --kernel"
+    missing_kernel = run("capture", success=False)
+    assert missing_kernel.splitlines()[0] == b"pnltrace: missing required --kernel option"
+    assert b"Usage:" in missing_kernel
     binary = Path("build") / (
         "Release/pnltrace-kernel.exe" if os.name == "nt" else "pnltrace-kernel"
     )
