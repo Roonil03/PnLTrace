@@ -54,7 +54,7 @@ defmodule Pnltrace do
     kernel = Path.expand(kernel)
     directory = Path.join(store, id)
     {metadata, input, saved} = verify!(directory, kernel)
-    stage = temporary_directory!(System.tmp_dir!(), "pnltrace-replay-")
+    stage = temporary_directory!(System.tmp_dir!(), "pnltrace-replay-", true)
 
     try do
       # Run against the bytes just verified, without exposing the saved input to the executable.
@@ -144,10 +144,22 @@ defmodule Pnltrace do
     end
   end
 
-  defp temporary_directory!(store, prefix) do
+  defp temporary_directory!(store, prefix, private? \\ false) do
     path = Path.join(store, prefix <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower))
     File.mkdir!(path)
-    path
+
+    try do
+      # Replay uses shared temporary storage; preserve capture/store sharing and Windows ACLs.
+      if private? and match?({:unix, _}, :os.type()) do
+        File.chmod!(path, 0o700)
+      end
+
+      path
+    rescue
+      error ->
+        File.rm_rf!(path)
+        reraise error, __STACKTRACE__
+    end
   end
 
   defp require_type!(path, type) do

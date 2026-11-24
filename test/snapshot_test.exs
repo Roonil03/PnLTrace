@@ -131,22 +131,6 @@ defmodule Pnltrace.SnapshotTest do
   end
 
   @tag :integration
-  test "CLI main returns a nonzero process status on failure" do
-    beam_directory = Pnltrace |> :code.which() |> List.to_string() |> Path.dirname()
-
-    {output, status} =
-      System.cmd(
-        System.find_executable("elixir"),
-        ["-pa", beam_directory, "-e", "Pnltrace.CLI.main(System.argv())", "--", "capture"],
-        stderr_to_stdout: true,
-        env: [{"ERL_FLAGS", "+S 1:1"}]
-      )
-
-    assert status == 1
-    assert output =~ "pnltrace: missing required --kernel"
-  end
-
-  @tag :integration
   test "concurrent capture publishes one complete snapshot and preserves capture time", %{
     directory: store
   } do
@@ -319,6 +303,39 @@ defmodule Pnltrace.SnapshotTest do
     assert_raise ArgumentError, ~r/input changed/, fn -> Pnltrace.replay!(id, wrapper, store) end
     assert File.read!(Path.join([store, id, "input.tsv"])) == saved_input
     assert File.ls!(store) == [id]
+  end
+
+  @tag :integration
+  @tag skip: :os.type() != {:unix, :linux}
+  test "replay restricts temporary access while capture preserves store sharing", %{
+    directory: directory
+  } do
+    kernel = kernel!()
+    store = Path.join(directory, "private-store")
+    File.mkdir!(store)
+    File.chmod!(store, 0o700)
+    control = Path.join(store, "inherited-mode")
+    File.mkdir!(control)
+    capture_mode = Bitwise.band(File.stat!(control).mode, 0o777)
+    File.rmdir!(control)
+    modes = Path.join(directory, "staging-modes")
+    inputs = Path.join(directory, "staging-inputs")
+
+    wrapper =
+      shell_kernel!(directory, "permission-kernel", """
+      stat -c '%a' "$(dirname "$1")" >> #{shell_quote(modes)}
+      printf '%s\\n' "$1" >> #{shell_quote(inputs)}
+      exec #{shell_quote(kernel)} "$1"
+      """)
+
+    id = Pnltrace.capture!(Path.expand("examples/trades.tsv"), wrapper, store)
+    saved = File.read!(Path.join([store, id, "result.json"]))
+    assert Pnltrace.replay!(id, wrapper, store) == saved
+    assert File.read!(modes) |> String.split() == [Integer.to_string(capture_mode, 8), "700"]
+    assert Bitwise.band(File.stat!(Path.join(store, id)).mode, 0o777) == capture_mode
+    [capture_input, replay_input] = File.read!(inputs) |> String.split("\n", trim: true)
+    refute File.exists?(Path.dirname(capture_input))
+    refute File.exists?(Path.dirname(replay_input))
   end
 
   @tag :integration

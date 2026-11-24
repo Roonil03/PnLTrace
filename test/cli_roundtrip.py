@@ -16,11 +16,16 @@ def run(*args, success=True):
     if success:
         assert proc.returncode == 0, proc.stderr
         return proc.stdout
-    assert proc.returncode != 0 and not proc.stdout and proc.stderr, proc
+    assert (
+        proc.returncode == 1
+        and not proc.stdout
+        and proc.stderr.startswith(b"pnltrace: ")
+    ), proc
     return proc.stderr
 
 
 def main():
+    assert run("capture", success=False).strip() == b"pnltrace: missing required --kernel"
     binary = Path("build") / (
         "Release/pnltrace-kernel.exe" if os.name == "nt" else "pnltrace-kernel"
     )
