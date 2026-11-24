@@ -4,8 +4,12 @@ defmodule Pnltrace.Canonical do
   @max 9_223_372_036_854_775_807
 
   def parse!(text) do
+    unless is_binary(text) and String.valid?(text),
+      do: raise(ArgumentError, "input must be valid UTF-8")
+
+    # Remove one optional record terminator; additional newlines are empty rows.
     lines =
-      text |> String.replace("\r\n", "\n") |> String.trim_trailing("\n") |> String.split("\n")
+      text |> String.replace("\r\n", "\n") |> String.replace(~r/\n\z/, "") |> String.split("\n")
 
     [header | rows] = Enum.map(lines, &String.split(&1, "\t"))
 

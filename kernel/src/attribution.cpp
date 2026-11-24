@@ -146,7 +146,8 @@ std::string attribute(std::istream& input) {
     bool trades_started = false;
     while (std::getline(input, line)) {
         ++line_number;
-        if (!line.empty() && line.back() == '\r') line.pop_back();
+        // A CR belongs to a CRLF terminator only if getline consumed an LF.
+        if (!input.eof() && !line.empty() && line.back() == '\r') line.pop_back();
         const auto fields = split(line);
         try {
             if (line_number == 1) {

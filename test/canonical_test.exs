@@ -72,4 +72,156 @@ defmodule Pnltrace.CanonicalTest do
       assert_raise ArgumentError, fn -> Canonical.normalize!(input) end
     end)
   end
+
+  test "accepts empty ledgers and exactly one optional final LF or CRLF" do
+    for ending <- ["", "\n", "\r\n"] do
+      assert Canonical.normalize!("V\t1\t-0" <> ending) == "V\t1\t0\n"
+    end
+
+    for input <- [
+          "",
+          "\n",
+          "V\t1\t0\r",
+          "V\t1\t0\n\n",
+          "V\t1\t0\r\n\r\n",
+          "V\t1\t0\n" <> @position <> "\n",
+          "V\t1\t0\rP\tA\ts\tg\t0\t0\t0",
+          "\uFEFFV\t1\t0\n"
+        ] do
+      assert_raise ArgumentError, fn -> Canonical.normalize!(input) end
+    end
+  end
+
+  test "rejects malformed record shapes and repeated version rows" do
+    for row <- [
+          "V\t1\t0",
+          "X\t1\t0",
+          "P\tA\ts\tg\t0\t0",
+          "P\tA\ts\tg\t0\t0\t0\textra",
+          "T\tACME\tstrategy\tsignal\tf\t1\t0\t0",
+          "T\tACME\tstrategy\tsignal\tf\t1\t0\t0\t0\textra",
+          "P\tA\ts\tg\t0\t0\t0\t",
+          " "
+        ] do
+      assert_raise ArgumentError, fn ->
+        Canonical.normalize!("V\t1\t0\n" <> @position <> row <> "\n")
+      end
+    end
+
+    for header <- ["V\t01\t0", "V\t+1\t0", "V\t1", "V\t1\t0\textra"] do
+      assert_raise ArgumentError, fn -> Canonical.normalize!(header) end
+    end
+  end
+
+  test "enforces signed int64 grammar for every numeric column" do
+    records = [
+      {"V\t1\t0", [2]},
+      {"P\tACME\tstrategy\tsignal\t0\t0\t0", [4, 5, 6]},
+      {"T\tACME\tstrategy\tsignal\tf\t1\t0\t0\t0", [5, 6, 7, 8]}
+    ]
+
+    for {record, columns} <- records,
+        column <- columns,
+        invalid <- [
+          "",
+          "+",
+          "-",
+          "--1",
+          "+-1",
+          " 1",
+          "1 ",
+          "1.0",
+          "1e2",
+          "0x10",
+          "１",
+          "9223372036854775808",
+          "-9223372036854775809"
+        ] do
+      row = record |> String.split("\t") |> List.replace_at(column, invalid) |> Enum.join("\t")
+
+      input =
+        case String.first(record) do
+          "V" -> row
+          "P" -> "V\t1\t0\n" <> row
+          "T" -> "V\t1\t0\n" <> @position <> row
+        end
+
+      assert_raise ArgumentError, fn -> Canonical.normalize!(input) end
+    end
+  end
+
+  test "normalizes int64 boundaries, leading zeros and signed zero in every numeric field" do
+    max = "9223372036854775807"
+    min = "-9223372036854775808"
+
+    input =
+      "V\t1\t#{min}\nP\tA\ts\tg\t#{min}\t+000#{max}\t-000\n" <>
+        "T\tA\ts\tg\tf\t#{min}\t-0\t+000#{max}\t#{min}"
+
+    assert Canonical.normalize!(input) ==
+             "V\t1\t#{min}\nP\tA\ts\tg\t#{min}\t#{max}\t0\n" <>
+               "T\tA\ts\tg\tf\t#{min}\t0\t#{max}\t#{min}\n"
+
+    assert Canonical.normalize!("V\t1\t+000" <> max) == "V\t1\t" <> max <> "\n"
+  end
+
+  test "rejects negative marks and prices and all numeric spellings of zero fills" do
+    for {record, column} <- [
+          {"P\tACME\tstrategy\tsignal\t0\t0\t0", 5},
+          {"P\tACME\tstrategy\tsignal\t0\t0\t0", 6},
+          {"T\tACME\tstrategy\tsignal\tf\t1\t0\t0\t0", 6},
+          {"T\tACME\tstrategy\tsignal\tf\t1\t0\t0\t0", 7}
+        ] do
+      row = record |> String.split("\t") |> List.replace_at(column, "-1") |> Enum.join("\t")
+
+      prefix =
+        if String.starts_with?(record, "P"), do: "V\t1\t0\n", else: "V\t1\t0\n" <> @position
+
+      assert_raise ArgumentError, ~r/nonnegative/, fn -> Canonical.normalize!(prefix <> row) end
+    end
+
+    for zero <- ["0", "-0", "+000"] do
+      assert_raise ArgumentError, ~r/nonzero/, fn ->
+        Canonical.normalize!(
+          "V\t1\t0\n" <> @position <> "T\tACME\tstrategy\tsignal\tf\t#{zero}\t0\t0\t0"
+        )
+      end
+    end
+  end
+
+  test "validates every identifier without trimming spaces or normalizing Unicode" do
+    for column <- [1, 2, 3, 4],
+        invalid <- ["", <<0>>, <<31>>, <<127>>, "\u0080", "\u009F", <<0x80>>, <<0xE2, 0x82>>] do
+      trade =
+        "T\tACME\tstrategy\tsignal\tf\t1\t0\t0\t0"
+        |> String.split("\t")
+        |> List.replace_at(column, invalid)
+        |> Enum.join("\t")
+
+      assert_raise ArgumentError, fn ->
+        Canonical.normalize!("V\t1\t0\n" <> @position <> trade)
+      end
+    end
+
+    input =
+      "V\t1\t0\nP\té\ts\tg\t0\t0\t0\nP\té\ts\tg\t0\t0\t0\n" <>
+        "P\t \ts\tg\t0\t0\t0\nP\t😀\ts\tg\t0\t0\t0\n"
+
+    assert Canonical.normalize!(input) ==
+             "V\t1\t0\nP\t \ts\tg\t0\t0\t0\nP\té\ts\tg\t0\t0\t0\n" <>
+               "P\té\ts\tg\t0\t0\t0\nP\t😀\ts\tg\t0\t0\t0\n"
+  end
+
+  test "fill IDs are unique across keys and records sort by each key field and ID" do
+    positions = "P\tA\ts\tb\t0\t0\t0\nP\tA\ts\ta\t0\t0\t0\nP\tA\tr\tz\t0\t0\t0\n"
+    trades = "T\tA\ts\ta\tz\t1\t0\t0\t0\nT\tA\ts\ta\ta\t-1\t0\t0\t0\n"
+    input = "V\t1\t0\n" <> trades <> positions
+    expected_positions = "P\tA\tr\tz\t0\t0\t0\nP\tA\ts\ta\t0\t0\t0\nP\tA\ts\tb\t0\t0\t0\n"
+    expected_trades = "T\tA\ts\ta\ta\t-1\t0\t0\t0\nT\tA\ts\ta\tz\t1\t0\t0\t0\n"
+    assert Canonical.normalize!(input) == "V\t1\t0\n" <> expected_positions <> expected_trades
+
+    assert_raise ArgumentError, ~r/duplicate fill ID/, fn ->
+      Canonical.normalize!(input <> "T\tA\tr\tz\ta\t1\t0\t0\t0\n")
+    end
+  end
 end

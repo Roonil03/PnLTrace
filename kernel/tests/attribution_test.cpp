@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <iostream>
+#include <map>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -117,6 +118,78 @@ void boundaries() {
     rejects("V\t1\t0\nP\tA\ts\ta\t9223372036854775807\t0\t1\nP\tB\ts\ta\t1\t0\t1\n", "overflow");
 }
 
+void input_edges() {
+    const std::string prefix = "V\t1\t0\nP\tA\ts\ta\t0\t0\t0\n";
+    rejects("\xef\xbb\xbfV\t1\t0\n", "expected V");
+    rejects("V\t1\t0\r", "integer");
+    rejects(prefix + "\r\n", "unknown record");
+    rejects(prefix + "T\tA\ts\ta\tf\t1\t0\t0\t0\r", "integer");
+    require(run("V\t1\t-0000") == run("V\t1\t+0\r\n"), "signed zero normalization");
+    // Every numeric field uses exactly the same signed decimal/int64 grammar.
+    const std::vector<std::pair<std::vector<std::string>, std::vector<std::size_t>>> rows = {
+        {{"V", "1", "0"}, {2}},
+        {{"P", "B", "s", "a", "0", "0", "0"}, {4, 5, 6}},
+        {{"T", "A", "s", "a", "f", "1", "0", "0", "0"}, {5, 6, 7, 8}}
+    };
+    for (const auto& record : rows) {
+        for (const auto column : record.second) {
+            for (const auto& bad : {"", "+", "-", "--1", "+-1", " 1", "1 ", "1.0", "1e2", "0x10", "9223372036854775808", "-9223372036854775809"}) {
+                auto fields = record.first;
+                fields[column] = bad;
+                auto input = fields[0] == "V" ? std::string{} : prefix;
+                for (std::size_t i = 0; i < fields.size(); ++i) input += (i == 0 ? "" : "\t") + fields[i];
+                rejects(input + "\n", "integer");
+            }
+        }
+    }
+    for (const auto& bad : {std::string("\0", 1), std::string("\x1f"), std::string("\x7f"),
+                           std::string("\xc2\x80"), std::string("\xc2\x9f"), std::string("\x80"),
+                           std::string("\xe2\x82"), std::string("\xe0\x80\xaf"),
+                           std::string("\xf4\x90\x80\x80"), std::string("\xed\xa0\x80")}) {
+        for (std::size_t column = 1; column <= 4; ++column) {
+            // Construct a matching position so malformed key IDs are not masked
+            // by a missing-position diagnostic.
+            std::vector<std::string> fields = {"A", "s", "a", "f"};
+            fields[column - 1] = bad;
+            const auto key = fields[0] + "\t" + fields[1] + "\t" + fields[2];
+            const auto input = "V\t1\t0\nP\t" + key + "\t0\t0\t0\nT\t" + key + "\t" + fields[3] + "\t1\t0\t0\t0\n";
+            try { (void)run(input); require(false, "accepted invalid identifier"); }
+            catch (const std::runtime_error& error) {
+                const auto diagnostic = std::string(error.what());
+                require(diagnostic.find("UTF-8") != std::string::npos || diagnostic.find("control character") != std::string::npos,
+                        "wrong identifier diagnostic: " + diagnostic);
+            }
+        }
+    }
+    has(run("V\t1\t0\nP\t \ts\ta\t0\t0\t0\nP\t\xf0\x9f\x98\x80\ts\ta\t0\t0\t0\n"), "\"instrument\":\" \"");
+    rejects(prefix + "P\tB\ts\ta\t0\t0\t0\nT\tA\ts\ta\tf\t1\t0\t0\t0\nT\tB\ts\ta\tf\t1\t0\t0\t0\n", "duplicate fill_id");
+}
+
+void intermediate_overflows() {
+    // Later offsets cannot rescue an overflowing canonical running total.
+    const std::string max = "9223372036854775807", min = "-9223372036854775808";
+    const std::string p = "V\t1\t0\nP\tA\ts\ta\t0\t0\t1\n";
+    const auto fills = "T\tA\ts\ta\ta\t" + max + "\t0\t0\t0\n" +
+                       "T\tA\ts\ta\tb\t1\t0\t0\t0\n" +
+                       "T\tA\ts\ta\tc\t-1\t0\t0\t0\n";
+    rejects(p + fills, "overflow");
+    // Canonical order, rather than incoming order, controls overflow decisions.
+    rejects(p + "T\tA\ts\ta\tc\t-1\t0\t0\t0\nT\tA\ts\ta\tb\t1\t0\t0\t0\nT\tA\ts\ta\ta\t" + max + "\t0\t0\t0\n", "overflow");
+    rejects("V\t1\t0\nP\tA\ts\ta\t0\t0\t0\nT\tA\ts\ta\ta\t1\t0\t0\t" + max +
+            "\nT\tA\ts\ta\tb\t1\t0\t0\t1\nT\tA\ts\ta\tc\t1\t0\t0\t-1\n", "overflow");
+    rejects("V\t1\t0\nP\tA\ts\ta\t" + min + "\t0\t0\nT\tA\ts\ta\tf\t-1\t0\t0\t0\n", "overflow");
+    // A per-fill execution/fee net can overflow even if another row offsets it.
+    rejects("V\t1\t0\nP\tA\ts\ta\t0\t0\t0\nT\tA\ts\ta\ta\t-1\t" + max +
+            "\t0\t-1\nT\tA\ts\ta\tb\t1\t" + max + "\t0\t1\n", "overflow");
+    // Signal-only aggregation can overflow although the overall running totals fit.
+    rejects("V\t1\t0\nP\tA\ts\ta\t" + max + "\t0\t1\nP\tB\tx\ta\t-1\t0\t1\nP\tC\ts\ta\t1\t0\t1\n", "overflow");
+    // Intermediate position+signal overflows even when execution cancels it.
+    rejects("V\t1\t0\nP\tA\ts\ta\t1\t0\t1\nT\tA\ts\ta\tf\t" + max + "\t1\t0\t0\n", "overflow");
+    has(run("V\t1\t0\nP\tA\ts\ta\t" + min + "\t0\t0\n"), "\"closing_quantity\":" + min);
+    has(run("V\t1\t-9223372036854775808\nP\tA\ts\ta\t0\t0\t0\nT\tA\ts\ta\tf\t1\t0\t0\t" + max + "\n"),
+        "\"residual\":-1");
+}
+
 void permutation_and_conservation() {
     std::mt19937 random(81723);
     for (int trial = 0; trial < 100; ++trial) {
@@ -152,11 +225,95 @@ void permutation_and_conservation() {
         require(build() == canonical, "permutation changed JSON");
     }
 }
+
+// Independent bounded-integer oracle: trade economics are valued directly at
+// closing versus fill price, rather than derived by summing kernel components.
+struct Expected {
+    std::int64_t position = 0, signal = 0, execution = 0, fees = 0, economic = 0;
+    void include(const Expected& row) {
+        position += row.position; signal += row.signal; execution += row.execution;
+        fees += row.fees; economic += row.economic;
+    }
+    std::string json() const {
+        return "\"position_pnl\":" + std::to_string(position) +
+            ",\"signal_pnl\":" + std::to_string(signal) +
+            ",\"execution_pnl\":" + std::to_string(execution) +
+            ",\"fees\":" + std::to_string(fees) +
+            ",\"net_execution_pnl\":" + std::to_string(execution - fees) +
+            ",\"explained_pnl\":" + std::to_string(economic);
+    }
+};
+
+void independent_details() {
+    std::mt19937 random(43671);
+    for (int trial = 0; trial < 60; ++trial) {
+        std::string positions, fills;
+        std::vector<std::string> detail_fragments;
+        std::map<std::pair<std::string, std::string>, Expected> signals;
+        Expected total;
+        for (int i = 0; i < 8; ++i) {
+            const auto instrument = "I" + std::to_string(i);
+            const auto strategy = "s" + std::to_string(i % 2);
+            const auto signal = "g" + std::to_string(i % 3);
+            const auto key_tsv = instrument + "\t" + strategy + "\t" + signal;
+            const auto key_json = "\"instrument\":\"" + instrument + "\",\"strategy\":\"" + strategy + "\",\"signal\":\"" + signal + "\"";
+            const auto opening = static_cast<int>(random() % 201) - 100;
+            const auto open_mark = static_cast<int>(random() % 500);
+            const auto close = static_cast<int>(random() % 500);
+            auto closing = opening;
+            Expected position;
+            position.position = opening * (close - open_mark);
+            position.economic = position.position;
+            positions += "P\t" + key_tsv + "\t" + std::to_string(opening) + "\t" + std::to_string(open_mark) + "\t" + std::to_string(close) + "\n";
+            for (int j = 0; j < 4; ++j) {
+                const auto draw = static_cast<int>(random() % 101) - 50;
+                const auto quantity = draw == 0 ? 1 : draw;
+                const auto price = static_cast<int>(random() % 500);
+                const auto reference = static_cast<int>(random() % 500);
+                const auto fee = static_cast<int>(random() % 21) - 10;
+                const auto id = "f" + std::to_string(i) + std::to_string(j);
+                const Expected fill{0, quantity * (close - reference), quantity * (reference - price), fee,
+                                    quantity * (close - price) - fee};
+                closing += quantity;
+                position.include(fill);
+                fills += "T\t" + key_tsv + "\t" + id + "\t" + std::to_string(quantity) + "\t" + std::to_string(price) + "\t" + std::to_string(reference) + "\t" + std::to_string(fee) + "\n";
+                detail_fragments.push_back("{" + key_json + ",\"fill_id\":\"" + id + "\",\"quantity\":" + std::to_string(quantity) +
+                    ",\"fill_price\":" + std::to_string(price) + ",\"reference_price\":" + std::to_string(reference) + "," + fill.json() + "}");
+            }
+            detail_fragments.push_back("{" + key_json + ",\"opening_quantity\":" + std::to_string(opening) + ",\"closing_quantity\":" + std::to_string(closing) +
+                ",\"opening_mark\":" + std::to_string(open_mark) + ",\"closing_mark\":" + std::to_string(close) + "," + position.json() + "}");
+            signals[{strategy, signal}].include(position);
+            total.include(position);
+        }
+        // Include nonzero positive and negative externally observed residuals.
+        const auto residual = trial - 30;
+        const auto recorded = total.economic + residual;
+        const auto result = run("V\t1\t" + std::to_string(recorded) + "\n" + positions + fills);
+        has(result, "\"recorded_pnl\":" + std::to_string(recorded) + ",\"explained_pnl\":" + std::to_string(total.economic) +
+                    ",\"residual\":" + std::to_string(residual) + ",\"components\":{" + total.json() + "}");
+        for (const auto& fragment : detail_fragments) has(result, fragment);
+        for (const auto& signal : signals) {
+            has(result, "{\"strategy\":\"" + signal.first.first + "\",\"signal\":\"" + signal.first.second + "\"," + signal.second.json() + "}");
+        }
+    }
+    // Changing only reference prices redistributes signal/execution, preserving
+    // direct trade economics, fees, closing quantities and residual.
+    const auto input = "V\t1\t57\nP\tA\ts\ta\t-2\t100\t90\nT\tA\ts\ta\tf\t3\t80\t";
+    const auto first = run(input + std::string("70\t-4\n"));
+    const auto second = run(input + std::string("120\t-4\n"));
+    for (const auto& result : {first, second}) {
+        has(result, "\"explained_pnl\":54,\"residual\":3");
+        has(result, "\"opening_quantity\":-2,\"closing_quantity\":1");
+    }
+    has(first, "\"signal_pnl\":60,\"execution_pnl\":-30");
+    has(second, "\"signal_pnl\":-90,\"execution_pnl\":120");
+}
 }
 
 int main() {
     try {
-        golden(); economics(); malformed(); boundaries(); permutation_and_conservation();
+        golden(); economics(); malformed(); boundaries(); input_edges(); intermediate_overflows();
+        permutation_and_conservation(); independent_details();
         std::cout << checks << " checks passed\n";
         return 0;
     } catch (const std::exception& error) {
