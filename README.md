@@ -1,10 +1,10 @@
 # PnLTrace
 
-PnLTrace explains an integer-valued recorded P&L using an auditable C++ calculation kernel and a dependency-free Elixir command-line application. The CLI validates and normalizes trades, opening positions, marks, reference prices and fees; runs the selected kernel and checks its result against the ledger and detail totals; then retains an immutable, content-addressed input/result snapshot for replay. Every position and trade carries instrument, strategy and signal identifiers.
+PnLTrace explains an integer-valued recorded P&L using an auditable C++ calculation kernel and an Elixir command-line application with no third-party Mix dependencies. The CLI validates and normalizes trades, opening positions, marks, reference prices and fees; runs the selected kernel and checks its result against the ledger and detail totals; then retains an immutable, content-addressed input/result snapshot for replay. Every position and trade carries instrument, strategy and signal identifiers.
 
 ## Build and run
 
-Requires CMake 3.16+, a C++17 compiler, Erlang/OTP and Elixir 1.14+ (CI uses Elixir 1.18 and OTP 27). Run from the repository root:
+Requires CMake 3.16+, a C++17 compiler, Elixir matching the Mix constraint `~> 1.14` (1.14 or later within 1.x), and a compatible Erlang/OTP release. CI tests Elixir 1.18 with OTP 27 on Ubuntu and Windows. Windows also requires Windows PowerShell (`powershell.exe`) for kernel output capture. Run from the repository root:
 
 ```sh
 cmake -S kernel -B build -DCMAKE_BUILD_TYPE=Release
@@ -72,5 +72,14 @@ mix compile --warnings-as-errors
 mix test --exclude integration
 PNLTRACE_KERNEL="$PWD/build/pnltrace-kernel" mix test
 ```
+
+For a Visual Studio Release build on Windows, run the full suite from PowerShell:
+
+```powershell
+$env:PNLTRACE_KERNEL = (Resolve-Path .\build\Release\pnltrace-kernel.exe).Path
+mix test
+```
+
+For a single-configuration Windows build, use the generated `.exe` path instead.
 
 The integration tests require the actual compiled kernel and test capture, repeated capture, exact replay, expected accounting results, tampered results and rejected executable substitution. GitHub Actions builds and tests C++, runs the complete Elixir suite, builds the escript, and exercises capture/replay through the CLI.
