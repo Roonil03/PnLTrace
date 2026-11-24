@@ -5,7 +5,7 @@ Build with a C++17 compiler and CMake 3.16 or later:
 ```sh
 cmake -S kernel -B kernel/build -DCMAKE_BUILD_TYPE=Release
 cmake --build kernel/build --config Release
-ctest --test-dir kernel/build -C Release --output-on-failure
+cmake -E chdir kernel/build ctest -C Release --output-on-failure
 kernel/build/pnltrace-kernel input.tsv
 ```
 

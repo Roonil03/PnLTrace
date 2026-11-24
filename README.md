@@ -9,7 +9,7 @@ Requires CMake 3.16+, a C++17 compiler, Erlang/OTP and Elixir 1.14+ (CI uses Eli
 ```sh
 cmake -S kernel -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
-ctest --test-dir build --output-on-failure
+cmake -E chdir build ctest -C Release --output-on-failure
 mix escript.build
 ./pnltrace capture --input examples/trades.tsv --kernel ./build/pnltrace-kernel --store snapshots
 ```
