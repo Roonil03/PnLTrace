@@ -4,3 +4,4 @@
 /snapshots/
 /build/
 /.verification-docs/
+**/.vscode/*
