@@ -5,7 +5,7 @@ Build with a C++17 compiler and CMake 3.16 or later:
 ```sh
 cmake -S kernel -B kernel/build -DCMAKE_BUILD_TYPE=Release
 cmake --build kernel/build --config Release
-ctest --test-dir kernel/build -C Release --output-on-failure
+cmake -E chdir kernel/build ctest -C Release --output-on-failure
 kernel/build/pnltrace-kernel input.tsv
 ```
 
@@ -51,9 +51,12 @@ execution_pnl = sum(fill_quantity * (reference_price - fill_price))
 fees = sum(fee)
 net_execution_pnl = execution_pnl - fees
 explained_pnl = position_pnl + signal_pnl + net_execution_pnl
-residual = recorded_pnl - explained_pnl
 closing_quantity = opening_quantity + sum(fill_quantity)
 ```
+
+Across the full ledger, `explained_pnl` is the sum of position explained P&L.
+The global residual is `recorded_pnl - explained_pnl`; recorded P&L and residual
+are top-level values.
 
 `execution_pnl` is signed improvement relative to the reference; worse execution
 is negative. `fees` is a signed cost and is subtracted. Thus reference prices

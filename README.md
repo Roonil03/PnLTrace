@@ -1,15 +1,15 @@
 # PnLTrace
 
-PnLTrace explains an integer-valued recorded P&L using an auditable C++ calculation kernel and a dependency-free Elixir command-line application. The CLI validates and normalizes trades, opening positions, marks, reference prices and fees; runs the selected kernel and checks its result against the ledger and detail totals; then retains an immutable, content-addressed input/result snapshot for replay. Every position and trade carries instrument, strategy and signal identifiers.
+PnLTrace explains an integer-valued recorded P&L using an auditable C++ calculation kernel and an Elixir command-line application with no third-party Mix dependencies. The CLI validates and normalizes trades, opening positions, marks, reference prices and fees; runs the selected kernel and checks its result against the ledger and detail totals; then retains an immutable, content-addressed input/result snapshot for replay. Every position and trade carries instrument, strategy and signal identifiers.
 
 ## Build and run
 
-Requires CMake 3.16+, a C++17 compiler, Erlang/OTP and Elixir 1.14+ (CI uses Elixir 1.18 and OTP 27). Run from the repository root:
+Requires CMake 3.16+, a C++17 compiler, Elixir matching the Mix constraint `~> 1.14` (1.14 or later within 1.x), and a compatible Erlang/OTP release. CI tests Elixir 1.18 with OTP 27 on Ubuntu and Windows. Windows also requires Windows PowerShell (`powershell.exe`) for kernel output capture. Run from the repository root:
 
 ```sh
 cmake -S kernel -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
-ctest --test-dir build --output-on-failure
+cmake -E chdir build ctest -C Release --output-on-failure
 mix escript.build
 ./pnltrace capture --input examples/trades.tsv --kernel ./build/pnltrace-kernel --store snapshots
 ```
@@ -24,7 +24,7 @@ Replay prints the saved JSON result after checking the snapshot and rerunning th
 
 ## Input contract
 
-Input is headerless UTF-8 TSV, version 1, with the following records. The labels below describe columns and are not additional rows:
+Input is UTF-8 TSV, version 1, with no column-name row. The first row must be a `V` record containing the version and recorded P&L. Zero or more `P` position records and `T` trade records may follow; a ledger containing only the `V` record is valid. The CLI accepts interleaved position and trade records and canonicalizes them into positions followed by trades. When invoking the kernel directly, positions must precede trades; see the [kernel input contract](kernel/README.md#input-version-1). The labels below describe columns and are not additional rows:
 
 ```text
 V<TAB>1<TAB>recorded_pnl
@@ -32,7 +32,7 @@ P<TAB>instrument<TAB>strategy<TAB>signal<TAB>opening_signed_quantity<TAB>opening
 T<TAB>instrument<TAB>strategy<TAB>signal<TAB>fill_id<TAB>signed_quantity<TAB>fill_price<TAB>reference_price<TAB>fee
 ```
 
-All amounts are signed 64-bit integer cents; quantities are integer shares. Optional leading `+` or `-` signs are accepted. Prices and marks must be nonnegative; signed fees support negative rebates. Positive quantities are long positions/buys and negative quantities are short positions/sells. Fills must have nonzero quantities. IDs are nonempty valid UTF-8 without control characters; spaces, Unicode, quotes and backslashes are supported. Position keys `(instrument, strategy, signal)` and fill IDs are unique. All positions for one instrument must use the same opening and closing marks across strategies and signals. Each trade must match a position key; include a zero opening position for a signal that starts trading during the period. Its opening mark is still required. Recorded P&L is the externally observed amount for the same period and scope, including costs. Missing rows, blank internal lines, malformed integers, unknown versions and unmatched trades are rejected. The CLI accepts LF or CRLF and normalizes integer spellings, record ordering and final newline.
+All amounts are signed 64-bit integer cents; quantities are integer shares. Optional leading `+` or `-` signs are accepted. Prices and marks must be nonnegative; signed fees support negative rebates. Positive quantities are long positions/buys and negative quantities are short positions/sells. Fills must have nonzero quantities. IDs are nonempty valid UTF-8 without control characters; spaces, Unicode, quotes and backslashes are supported. Position keys `(instrument, strategy, signal)` and fill IDs are unique. All positions for one instrument must use the same opening and closing marks across strategies and signals. Each trade must match a position key; include a zero opening position for a signal that starts trading during the period. Its opening mark is still required. Recorded P&L is the externally observed amount for the same period and scope, including costs. A missing version row, blank internal lines, malformed integers, unknown versions and unmatched trades are rejected. The CLI accepts LF or CRLF and normalizes integer spellings, record ordering and final newline.
 
 Opening and closing marks are carried by `P` records; fill reference prices and costs are carried by `T` records. This single ledger is the ingest surface: convert upstream exports into this explicit format before capture. All marks and prices must use the same currency/unit convention. Currency conversion, corporate actions, fractional shares and automatic market-data retrieval are outside version 1.
 
@@ -45,7 +45,8 @@ For each position and fill:
 - Execution P&L = fill signed quantity × (reference price − fill price).
 - Net execution P&L = execution P&L − fees.
 - Explained P&L = position P&L + signal P&L + net execution P&L.
-- Residual = recorded P&L − explained P&L.
+
+For the whole ledger, total explained P&L is the sum of position explained P&L, and residual = recorded P&L − total explained P&L. Recorded P&L and residual are top-level values.
 
 The output includes `calculation_version`, `recorded_pnl`, `explained_pnl`, `residual`, `components`, and position, signal and fill detail arrays. The decomposition is an accounting identity under the supplied reference prices, not a causal estimate of a strategy's performance. A residual identifies an amount outside the supplied explanation and should be investigated, not silently allocated.
 
@@ -71,5 +72,14 @@ mix compile --warnings-as-errors
 mix test --exclude integration
 PNLTRACE_KERNEL="$PWD/build/pnltrace-kernel" mix test
 ```
+
+For a Visual Studio Release build on Windows, run the full suite from PowerShell:
+
+```powershell
+$env:PNLTRACE_KERNEL = (Resolve-Path .\build\Release\pnltrace-kernel.exe).Path
+mix test
+```
+
+For a single-configuration Windows build, use the generated `.exe` path instead.
 
 The integration tests require the actual compiled kernel and test capture, repeated capture, exact replay, expected accounting results, tampered results and rejected executable substitution. GitHub Actions builds and tests C++, runs the complete Elixir suite, builds the escript, and exercises capture/replay through the CLI.
