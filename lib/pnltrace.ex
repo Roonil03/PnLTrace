@@ -3,7 +3,7 @@ defmodule Pnltrace do
   alias Pnltrace.{Canonical, JSON, Result}
   @metadata_version 1
 
-  def capture!(input, kernel, store) do
+  def capture!(input, kernel, store, timeout_ms \\ Pnltrace.Kernel.default_timeout()) do
     canonical = input |> File.read!() |> Canonical.normalize!()
     kernel = Path.expand(kernel)
     kernel_hash = file_hash!(kernel)
@@ -14,7 +14,7 @@ defmodule Pnltrace do
     try do
       input_path = Path.join(stage, "input.tsv")
       File.write!(input_path, canonical, [:exclusive])
-      result = calculate!(kernel, input_path)
+      result = Pnltrace.Kernel.run!(kernel, input_path, timeout_ms)
 
       unless File.read!(input_path) == canonical,
         do: raise(ArgumentError, "input changed during calculation")
@@ -48,7 +48,7 @@ defmodule Pnltrace do
     end
   end
 
-  def replay!(id, kernel, store) do
+  def replay!(id, kernel, store, timeout_ms \\ Pnltrace.Kernel.default_timeout()) do
     unless sha256?(id), do: raise(ArgumentError, "invalid snapshot ID")
     store = Path.expand(store)
     kernel = Path.expand(kernel)
@@ -60,7 +60,7 @@ defmodule Pnltrace do
       # Run against the bytes just verified, without exposing the saved input to the executable.
       input_path = Path.join(stage, "input.tsv")
       File.write!(input_path, input, [:exclusive])
-      result = calculate!(kernel, input_path)
+      result = Pnltrace.Kernel.run!(kernel, input_path, timeout_ms)
       Result.validate!(result, input)
 
       unless File.read!(input_path) == input,
@@ -179,8 +179,6 @@ defmodule Pnltrace do
   end
 
   defp utc_timestamp?(_), do: false
-
-  defp calculate!(kernel, input), do: Pnltrace.Kernel.run!(kernel, input)
 
   defp snapshot_id(input_hash, kernel_hash, result_hash),
     do:

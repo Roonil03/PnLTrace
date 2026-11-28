@@ -38,7 +38,11 @@ def main():
         ledger = root / "example input.tsv"
         shutil.copyfile("examples/trades.tsv", ledger)
         store = root / "saved runs"
-        options = ["--kernel", kernel, "--store", store]
+        options = ["--kernel", kernel, "--store", store, "--timeout-ms", "30000"]
+        for invalid_timeout in ("0", "-1", "2147483648", "abc"):
+            run("capture", "--input", ledger, "--kernel", kernel, "--store", store,
+                "--timeout-ms", invalid_timeout, success=False)
+        assert not store.exists()
         capture = ["capture", "--input", ledger, *options]
         snapshot_id = run(*capture).decode("ascii").strip()
         assert re.fullmatch("[0-9a-f]{64}", snapshot_id)
