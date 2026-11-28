@@ -1,5 +1,5 @@
 defmodule Pnltrace.SnapshotTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
   alias Pnltrace.JSON
 
   setup do
@@ -211,6 +211,37 @@ defmodule Pnltrace.SnapshotTest do
     end
 
     assert File.ls!(store) == []
+  end
+
+  @tag :integration
+  test "captures and replays from CJK and accented input, executable and snapshot paths", %{
+    directory: directory
+  } do
+    unicode_roundtrip!(directory, "信号 é")
+  end
+
+  @tag :integration
+  @tag skip: not Pnltrace.Paths.supported?("😀")
+  test "captures and replays from supplementary Unicode paths when the runtime supports them", %{
+    directory: directory
+  } do
+    unicode_roundtrip!(directory, "信号 é 😀")
+  end
+
+  defp unicode_roundtrip!(directory, name) do
+    unicode = Path.join(directory, name)
+    File.mkdir!(unicode)
+    executable = if match?({:win32, _}, :os.type()), do: "計算.exe", else: "計算"
+    kernel = Path.join(unicode, executable)
+    File.cp!(kernel!(), kernel)
+    File.chmod!(kernel, 0o700)
+    input = Path.join(unicode, "取引.tsv")
+    File.cp!(Path.expand("examples/trades.tsv"), input)
+    store = Path.join(unicode, "履歴")
+    id = Pnltrace.capture!(input, kernel, store)
+    saved = File.read!(Path.join([store, id, "result.json"]))
+    assert Pnltrace.replay!(id, kernel, store) == saved
+    assert JSON.decode!(saved)["explained_pnl"] == 1460
   end
 
   @tag :integration

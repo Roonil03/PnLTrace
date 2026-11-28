@@ -1,20 +1,21 @@
 defmodule Pnltrace do
   @moduledoc "Immutable calculation snapshots and checksum-verified replay."
-  alias Pnltrace.{Canonical, JSON, Result}
+  alias Pnltrace.{Canonical, JSON, Paths, Result}
   @metadata_version 1
 
-  def capture!(input, kernel, store) do
+  def capture!(input, kernel, store, timeout_ms \\ Pnltrace.Kernel.default_timeout()) do
+    input = Paths.expand!(input)
+    kernel = Paths.expand!(kernel)
+    store = Paths.expand!(store)
     canonical = input |> File.read!() |> Canonical.normalize!()
-    kernel = Path.expand(kernel)
     kernel_hash = file_hash!(kernel)
-    store = Path.expand(store)
     File.mkdir_p!(store)
     stage = temporary_directory!(store, ".capture-")
 
     try do
       input_path = Path.join(stage, "input.tsv")
       File.write!(input_path, canonical, [:exclusive])
-      result = calculate!(kernel, input_path)
+      result = Pnltrace.Kernel.run!(kernel, input_path, timeout_ms)
 
       unless File.read!(input_path) == canonical,
         do: raise(ArgumentError, "input changed during calculation")
@@ -48,19 +49,20 @@ defmodule Pnltrace do
     end
   end
 
-  def replay!(id, kernel, store) do
+  def replay!(id, kernel, store, timeout_ms \\ Pnltrace.Kernel.default_timeout()) do
     unless sha256?(id), do: raise(ArgumentError, "invalid snapshot ID")
-    store = Path.expand(store)
-    kernel = Path.expand(kernel)
+    store = Paths.expand!(store)
+    kernel = Paths.expand!(kernel)
+    temporary_root = Paths.temporary_root!()
     directory = Path.join(store, id)
     {metadata, input, saved} = verify!(directory, kernel)
-    stage = temporary_directory!(System.tmp_dir!(), "pnltrace-replay-", true)
+    stage = temporary_directory!(temporary_root, "pnltrace-replay-", true)
 
     try do
       # Run against the bytes just verified, without exposing the saved input to the executable.
       input_path = Path.join(stage, "input.tsv")
       File.write!(input_path, input, [:exclusive])
-      result = calculate!(kernel, input_path)
+      result = Pnltrace.Kernel.run!(kernel, input_path, timeout_ms)
       Result.validate!(result, input)
 
       unless File.read!(input_path) == input,
@@ -179,8 +181,6 @@ defmodule Pnltrace do
   end
 
   defp utc_timestamp?(_), do: false
-
-  defp calculate!(kernel, input), do: Pnltrace.Kernel.run!(kernel, input)
 
   defp snapshot_id(input_hash, kernel_hash, result_hash),
     do:

@@ -2,15 +2,17 @@ defmodule Pnltrace.CLI do
   @moduledoc false
   @usage """
   Usage:
-    pnltrace capture --input INPUT.tsv --kernel EXECUTABLE [--store snapshots]
-    pnltrace replay SNAPSHOT_ID --kernel EXECUTABLE [--store snapshots]
+    pnltrace capture --input INPUT.tsv --kernel EXECUTABLE [--store snapshots] [--timeout-ms N]
+    pnltrace replay SNAPSHOT_ID --kernel EXECUTABLE [--store snapshots] [--timeout-ms N]
 
   Amounts are integer cents and quantities integer shares. Input format and examples: README.md.
   """
   def main(args) do
     case run(args) do
       {:ok, output} ->
-        IO.write(output)
+        # Keep result bytes intact regardless of the terminal's locale encoding.
+        :ok = :io.setopts(:standard_io, encoding: :latin1)
+        IO.binwrite(output)
 
       {:error, message} ->
         IO.puts(:stderr, "pnltrace: " <> message)
@@ -25,7 +27,12 @@ defmodule Pnltrace.CLI do
     try do
       {options, positional, invalid} =
         OptionParser.parse(args,
-          strict: [input: [:string, :keep], kernel: [:string, :keep], store: [:string, :keep]]
+          strict: [
+            input: [:string, :keep],
+            kernel: [:string, :keep],
+            store: [:string, :keep],
+            timeout_ms: [:integer, :keep]
+          ]
         )
 
       if invalid != [] or
@@ -34,17 +41,22 @@ defmodule Pnltrace.CLI do
 
       kernel = required_option!(options, :kernel)
       store = options |> Keyword.get(:store, "snapshots") |> Path.expand()
+      timeout_ms = Keyword.get(options, :timeout_ms, Pnltrace.Kernel.default_timeout())
+
+      unless timeout_ms in 1..2_147_483_647,
+        do: raise(ArgumentError, "--timeout-ms must be between 1 and 2147483647")
 
       output =
         case positional do
           ["capture"] ->
-            Pnltrace.capture!(required_option!(options, :input), kernel, store) <> "\n"
+            Pnltrace.capture!(required_option!(options, :input), kernel, store, timeout_ms) <>
+              "\n"
 
           ["replay", id] ->
             if Keyword.has_key?(options, :input),
               do: raise(ArgumentError, "replay does not accept --input")
 
-            Pnltrace.replay!(id, kernel, store)
+            Pnltrace.replay!(id, kernel, store, timeout_ms)
 
           _ ->
             raise ArgumentError, @usage

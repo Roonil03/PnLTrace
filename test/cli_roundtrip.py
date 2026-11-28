@@ -9,9 +9,9 @@ import subprocess
 import tempfile
 
 
-def run(*args, success=True):
+def run(*args, success=True, env=None):
     proc = subprocess.run(
-        ["escript", "pnltrace", *args], capture_output=True, check=False
+        ["escript", "pnltrace", *args], capture_output=True, check=False, env=env
     )
     if success:
         assert proc.returncode == 0, proc.stderr
@@ -38,7 +38,11 @@ def main():
         ledger = root / "example input.tsv"
         shutil.copyfile("examples/trades.tsv", ledger)
         store = root / "saved runs"
-        options = ["--kernel", kernel, "--store", store]
+        options = ["--kernel", kernel, "--store", store, "--timeout-ms", "30000"]
+        for invalid_timeout in ("0", "-1", "2147483648", "abc"):
+            run("capture", "--input", ledger, "--kernel", kernel, "--store", store,
+                "--timeout-ms", invalid_timeout, success=False)
+        assert not store.exists()
         capture = ["capture", "--input", ledger, *options]
         snapshot_id = run(*capture).decode("ascii").strip()
         assert re.fullmatch("[0-9a-f]{64}", snapshot_id)
@@ -60,6 +64,27 @@ def main():
         assert digests == [meta[key] for key in ("input_sha256", "kernel_sha256", "result_sha256")]
         identity = ("\n".join(["pnltrace-snapshot-v1", *digests]) + "\n").encode("ascii")
         assert hashlib.sha256(identity).hexdigest() == snapshot_id
+
+        unicode_ledger = root / "unicode.tsv"
+        unicode_ledger.write_text(
+            ledger.read_text(encoding="utf-8").replace("ACME", "é信号😀"),
+            encoding="utf-8",
+        )
+        unicode_id = run("capture", "--input", unicode_ledger, *options).decode("ascii").strip()
+        unicode_saved = (store / unicode_id / "result.json").read_bytes()
+        assert json.loads(unicode_saved)["positions"][0]["instrument"] == "é信号😀"
+        assert run("replay", unicode_id, *options) == unicode_saved
+        c_locale = {**os.environ, "LC_ALL": "C", "LANG": "C"}
+        assert run("replay", unicode_id, *options, env=c_locale) == unicode_saved
+
+        overflow = root / "overflow.tsv"
+        overflow.write_bytes(b"V\t1\t0\nP\tA\ts\tg\t9223372036854775807\t0\t2\n")
+        failure = subprocess.run(
+            ["escript", "pnltrace", "capture", "--input", overflow, *options],
+            capture_output=True,
+        )
+        assert failure.returncode == 1 and not failure.stdout, failure
+        assert b"integer overflow" in failure.stderr, failure.stderr
 
         result_file.write_bytes(saved + b" ")
         run(*replay, success=False)
