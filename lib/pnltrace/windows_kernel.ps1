@@ -138,8 +138,10 @@ public static class PnltraceKernelBridge {
   }
 }
 '@
-  $status = [PnltraceKernelBridge]::Run($env:PNLTRACE_KERNEL_PATH,
-    $env:PNLTRACE_KERNEL_INPUT, $env:PNLTRACE_KERNEL_STDOUT, [int]$env:PNLTRACE_KERNEL_TIMEOUT)
+  $kernel = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:PNLTRACE_KERNEL_PATH_BASE64))
+  $inputPath = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:PNLTRACE_KERNEL_INPUT_BASE64))
+  $stdoutPath = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:PNLTRACE_KERNEL_STDOUT_BASE64))
+  $status = [PnltraceKernelBridge]::Run($kernel, $inputPath, $stdoutPath, [int]$env:PNLTRACE_KERNEL_TIMEOUT)
 } catch {
   [Console]::Error.WriteLine('pnltrace kernel transport: ' + $_.Exception.Message)
 }

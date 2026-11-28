@@ -1,5 +1,5 @@
 defmodule Pnltrace.SnapshotTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
   alias Pnltrace.JSON
 
   setup do

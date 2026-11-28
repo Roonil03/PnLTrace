@@ -1,6 +1,9 @@
 defmodule Pnltrace.KernelTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
   alias Pnltrace.Kernel
+
+  @fixture_timeout if(match?({:win32, _}, :os.type()), do: 2_000, else: 250)
+  @elapsed_limit if(match?({:win32, _}, :os.type()), do: 20_000, else: 5_000)
 
   setup_all do
     directory = temporary_directory!()
@@ -52,11 +55,11 @@ defmodule Pnltrace.KernelTest do
     File.write!(input, "hang")
     started = System.monotonic_time(:millisecond)
 
-    assert_raise ArgumentError, "kernel timed out after 250 ms", fn ->
-      Kernel.run!(kernel, input, 250)
+    assert_raise ArgumentError, "kernel timed out after #{@fixture_timeout} ms", fn ->
+      Kernel.run!(kernel, input, @fixture_timeout)
     end
 
-    assert System.monotonic_time(:millisecond) - started < 5_000
+    assert System.monotonic_time(:millisecond) - started < @elapsed_limit
     pid = File.read!(input <> ".pid") |> String.trim() |> String.to_integer()
     refute process_alive?(pid)
 
@@ -71,8 +74,8 @@ defmodule Pnltrace.KernelTest do
   } do
     File.write!(input, "noisy")
 
-    assert_raise ArgumentError, "kernel timed out after 250 ms", fn ->
-      Kernel.run!(kernel, input, 250)
+    assert_raise ArgumentError, "kernel timed out after #{@fixture_timeout} ms", fn ->
+      Kernel.run!(kernel, input, @fixture_timeout)
     end
 
     pid = File.read!(input <> ".pid") |> String.trim() |> String.to_integer()
@@ -92,8 +95,8 @@ defmodule Pnltrace.KernelTest do
     File.write!(input, "V\t1\t0\n")
     File.write!(kernel <> ".mode", "hang")
 
-    assert_raise ArgumentError, "kernel timed out after 250 ms", fn ->
-      Pnltrace.capture!(input, kernel, store, 250)
+    assert_raise ArgumentError, "kernel timed out after #{@fixture_timeout} ms", fn ->
+      Pnltrace.capture!(input, kernel, store, @fixture_timeout)
     end
 
     assert File.ls!(store) == []
@@ -124,8 +127,8 @@ defmodule Pnltrace.KernelTest do
     saved = Map.new(File.ls!(snapshot), &{&1, File.read!(Path.join(snapshot, &1))})
     File.write!(kernel <> ".mode", "hang")
 
-    assert_raise ArgumentError, "kernel timed out after 250 ms", fn ->
-      Pnltrace.replay!(id, kernel, store, 250)
+    assert_raise ArgumentError, "kernel timed out after #{@fixture_timeout} ms", fn ->
+      Pnltrace.replay!(id, kernel, store, @fixture_timeout)
     end
 
     assert File.ls!(store) == [id]

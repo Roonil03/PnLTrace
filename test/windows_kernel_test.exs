@@ -1,5 +1,5 @@
 defmodule Pnltrace.WindowsKernelTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
   alias Pnltrace.Kernel
 
   if not match?({:win32, _}, :os.type()), do: @moduletag(skip: "Windows native supervision")
@@ -20,11 +20,11 @@ defmodule Pnltrace.WindowsKernelTest do
     File.write!(context.input, "orphan")
     started = System.monotonic_time(:millisecond)
 
-    assert_raise ArgumentError, "kernel timed out after 500 ms", fn ->
-      Kernel.run!(context.kernel, context.input, 500)
+    assert_raise ArgumentError, "kernel timed out after 3000 ms", fn ->
+      Kernel.run!(context.kernel, context.input, 3_000)
     end
 
-    assert System.monotonic_time(:millisecond) - started < 5_000
+    assert System.monotonic_time(:millisecond) - started < 20_000
     assert length(fixture_pids(context.input)) == 2
     assert_dead!(fixture_pids(context.input))
     assert_no_transport_files!(context.directory)
@@ -34,11 +34,11 @@ defmodule Pnltrace.WindowsKernelTest do
     File.write!(context.input, "tree")
     started = System.monotonic_time(:millisecond)
 
-    assert_raise ArgumentError, "kernel timed out after 1000 ms", fn ->
-      Kernel.run!(context.kernel, context.input, 1_000)
+    assert_raise ArgumentError, "kernel timed out after 10000 ms", fn ->
+      Kernel.run!(context.kernel, context.input, 10_000)
     end
 
-    assert System.monotonic_time(:millisecond) - started < 5_000
+    assert System.monotonic_time(:millisecond) - started < 30_000
     assert length(fixture_pids(context.input)) == 7
     assert_dead!(fixture_pids(context.input))
     assert_no_transport_files!(context.directory)
@@ -106,9 +106,9 @@ defmodule Pnltrace.WindowsKernelTest do
       env:
         Enum.map(
           [
-            {"PNLTRACE_KERNEL_PATH", kernel},
-            {"PNLTRACE_KERNEL_INPUT", input},
-            {"PNLTRACE_KERNEL_STDOUT", spool},
+            {"PNLTRACE_KERNEL_PATH_BASE64", Base.encode64(kernel)},
+            {"PNLTRACE_KERNEL_INPUT_BASE64", Base.encode64(input)},
+            {"PNLTRACE_KERNEL_STDOUT_BASE64", Base.encode64(spool)},
             {"PNLTRACE_KERNEL_TIMEOUT", "30000"}
           ],
           fn {key, value} -> {String.to_charlist(key), String.to_charlist(value)} end

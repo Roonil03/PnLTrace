@@ -116,9 +116,11 @@ defmodule Pnltrace.Kernel do
       ])
 
     env = [
-      {"PNLTRACE_KERNEL_PATH", kernel},
-      {"PNLTRACE_KERNEL_INPUT", input},
-      {"PNLTRACE_KERNEL_STDOUT", spool},
+      # Windows ports accept byte-valued environment strings. ASCII envelopes
+      # preserve UTF-8 paths, including code points outside the active code page.
+      {"PNLTRACE_KERNEL_PATH_BASE64", Base.encode64(kernel)},
+      {"PNLTRACE_KERNEL_INPUT_BASE64", Base.encode64(input)},
+      {"PNLTRACE_KERNEL_STDOUT_BASE64", Base.encode64(spool)},
       {"PNLTRACE_KERNEL_TIMEOUT", Integer.to_string(timeout_ms)}
     ]
 
