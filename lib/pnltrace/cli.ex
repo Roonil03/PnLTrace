@@ -10,7 +10,9 @@ defmodule Pnltrace.CLI do
   def main(args) do
     case run(args) do
       {:ok, output} ->
-        IO.write(output)
+        # Keep result bytes intact regardless of the terminal's locale encoding.
+        :ok = :io.setopts(:standard_io, encoding: :latin1)
+        IO.binwrite(output)
 
       {:error, message} ->
         IO.puts(:stderr, "pnltrace: " <> message)

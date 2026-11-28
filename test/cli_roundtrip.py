@@ -9,9 +9,9 @@ import subprocess
 import tempfile
 
 
-def run(*args, success=True):
+def run(*args, success=True, env=None):
     proc = subprocess.run(
-        ["escript", "pnltrace", *args], capture_output=True, check=False
+        ["escript", "pnltrace", *args], capture_output=True, check=False, env=env
     )
     if success:
         assert proc.returncode == 0, proc.stderr
@@ -64,6 +64,18 @@ def main():
         assert digests == [meta[key] for key in ("input_sha256", "kernel_sha256", "result_sha256")]
         identity = ("\n".join(["pnltrace-snapshot-v1", *digests]) + "\n").encode("ascii")
         assert hashlib.sha256(identity).hexdigest() == snapshot_id
+
+        unicode_ledger = root / "unicode.tsv"
+        unicode_ledger.write_text(
+            ledger.read_text(encoding="utf-8").replace("ACME", "é信号😀"),
+            encoding="utf-8",
+        )
+        unicode_id = run("capture", "--input", unicode_ledger, *options).decode("ascii").strip()
+        unicode_saved = (store / unicode_id / "result.json").read_bytes()
+        assert json.loads(unicode_saved)["positions"][0]["instrument"] == "é信号😀"
+        assert run("replay", unicode_id, *options) == unicode_saved
+        c_locale = {**os.environ, "LC_ALL": "C", "LANG": "C"}
+        assert run("replay", unicode_id, *options, env=c_locale) == unicode_saved
 
         result_file.write_bytes(saved + b" ")
         run(*replay, success=False)

@@ -9,7 +9,7 @@ COPY mix.exs .formatter.exs ./
 COPY lib ./lib
 COPY kernel ./kernel
 COPY test ./test
-COPY examples ./examples
+COPY examples/trades.tsv ./examples/trades.tsv
 ENV PNLTRACE_KERNEL=/app/build/pnltrace-kernel
 
 RUN cmake -S kernel -B build -DCMAKE_BUILD_TYPE=Release \

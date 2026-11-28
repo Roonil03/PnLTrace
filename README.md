@@ -4,6 +4,29 @@ PnLTrace answers a daily reconciliation question. How much of the recorded profi
 
 In the [sample ledger](examples/trades.tsv), opening holdings earn $10.00, the trade signal adds $5.00, and execution and fees cost $0.40. That accounts for the full $14.60 recorded profit. Capture saves the inputs and result under a snapshot ID. Replay checks that the same executable produces the same bytes.
 
+## Try the sample with Docker
+
+With Docker installed, build the image from the repository root:
+
+```sh
+docker build -t pnltrace:local .
+docker run --rm pnltrace:local --help
+```
+
+The build compiles the kernel and runs the C++ tests, formatting and compilation checks, the full Elixir suite, and a CLI capture/replay round trip. Capture the bundled sample into a persistent Docker volume:
+
+```sh
+docker run --rm -v pnltrace-snapshots:/snapshots pnltrace:local capture --input /app/examples/trades.tsv --kernel /app/build/pnltrace-kernel --store /snapshots
+```
+
+The command prints a snapshot ID. Use it to replay with the same image, so the kernel checksum matches:
+
+```sh
+docker run --rm -v pnltrace-snapshots:/snapshots pnltrace:local replay SNAPSHOT_ID --kernel /app/build/pnltrace-kernel --store /snapshots
+```
+
+For your own ledger, mount its directory read-only and pass the container path to `--input`. The named volume persists after the container exits.
+
 ## Build and run
 
 Requires CMake 3.16+, a C++17 compiler, Elixir matching the Mix constraint `~> 1.14` (1.14 or later within 1.x), and a compatible Erlang/OTP release. CI tests Elixir 1.18 with OTP 27 on Ubuntu and Windows. Windows also requires Windows PowerShell (`powershell.exe`) for kernel output capture. Run from the repository root:
@@ -87,26 +110,3 @@ mix test
 For a single-configuration Windows build, use the generated `.exe` path instead.
 
 The integration tests require the actual compiled kernel and test capture, repeated capture, exact replay, expected accounting results, tampered results and rejected executable substitution. GitHub Actions builds and tests C++, runs the complete Elixir suite, builds the escript, and exercises capture/replay through the CLI.
-
-## Docker
-
-With Docker installed, build the image from the repository root:
-
-```sh
-docker build -t pnltrace:local .
-docker run --rm pnltrace:local --help
-```
-
-The build compiles the kernel and runs the C++ tests, formatting and compilation checks, the full Elixir suite, and a CLI capture/replay round trip. Capture the bundled sample into a persistent Docker volume:
-
-```sh
-docker run --rm -v pnltrace-snapshots:/snapshots pnltrace:local capture --input /app/examples/trades.tsv --kernel /app/build/pnltrace-kernel --store /snapshots
-```
-
-The command prints a snapshot ID. Use it to replay with the same image, so the kernel checksum matches:
-
-```sh
-docker run --rm -v pnltrace-snapshots:/snapshots pnltrace:local replay SNAPSHOT_ID --kernel /app/build/pnltrace-kernel --store /snapshots
-```
-
-For your own ledger, mount its directory read-only and pass the container path to `--input`. The named volume persists after the container exits.
