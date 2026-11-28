@@ -1,13 +1,14 @@
 defmodule Pnltrace do
   @moduledoc "Immutable calculation snapshots and checksum-verified replay."
-  alias Pnltrace.{Canonical, JSON, Result}
+  alias Pnltrace.{Canonical, JSON, Paths, Result}
   @metadata_version 1
 
   def capture!(input, kernel, store, timeout_ms \\ Pnltrace.Kernel.default_timeout()) do
+    input = Paths.expand!(input)
+    kernel = Paths.expand!(kernel)
+    store = Paths.expand!(store)
     canonical = input |> File.read!() |> Canonical.normalize!()
-    kernel = Path.expand(kernel)
     kernel_hash = file_hash!(kernel)
-    store = Path.expand(store)
     File.mkdir_p!(store)
     stage = temporary_directory!(store, ".capture-")
 
@@ -50,11 +51,12 @@ defmodule Pnltrace do
 
   def replay!(id, kernel, store, timeout_ms \\ Pnltrace.Kernel.default_timeout()) do
     unless sha256?(id), do: raise(ArgumentError, "invalid snapshot ID")
-    store = Path.expand(store)
-    kernel = Path.expand(kernel)
+    store = Paths.expand!(store)
+    kernel = Paths.expand!(kernel)
+    temporary_root = Paths.temporary_root!()
     directory = Path.join(store, id)
     {metadata, input, saved} = verify!(directory, kernel)
-    stage = temporary_directory!(System.tmp_dir!(), "pnltrace-replay-", true)
+    stage = temporary_directory!(temporary_root, "pnltrace-replay-", true)
 
     try do
       # Run against the bytes just verified, without exposing the saved input to the executable.

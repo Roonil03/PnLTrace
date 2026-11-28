@@ -41,6 +41,8 @@ mix escript.build
 
 Capture prints a 64-character snapshot ID. On Windows, select the generated `pnltrace-kernel.exe` path (multi-configuration generators can put it under `build/Release/`) and invoke the CLI with `escript pnltrace ...`.
 
+Windows paths support CJK and accented names. Some Erlang/OTP releases, including OTP 27, [truncate supplementary Unicode characters during filename conversion](https://github.com/erlang/otp/blob/OTP-27.3/erts/emulator/beam/erl_unicode.c), so names containing characters such as 😀 can resolve to a different file. PnLTrace checks the runtime's conversion and rejects affected input, executable, snapshot-store and temporary-directory paths before accessing them. On affected runtimes, use names without supplementary characters. The C++ kernel invoked directly supports native Windows Unicode paths, including those characters.
+
 Capture and replay allow 30 seconds for the kernel calculation by default. For a larger ledger, pass `--timeout-ms 120000` to allow two minutes.
 
 ```sh

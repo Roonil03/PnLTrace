@@ -214,10 +214,22 @@ defmodule Pnltrace.SnapshotTest do
   end
 
   @tag :integration
-  test "captures and replays from Unicode input, executable and snapshot paths", %{
+  test "captures and replays from CJK and accented input, executable and snapshot paths", %{
     directory: directory
   } do
-    unicode = Path.join(directory, "信号 é 😀")
+    unicode_roundtrip!(directory, "信号 é")
+  end
+
+  @tag :integration
+  @tag skip: not Pnltrace.Paths.supported?("😀")
+  test "captures and replays from supplementary Unicode paths when the runtime supports them", %{
+    directory: directory
+  } do
+    unicode_roundtrip!(directory, "信号 é 😀")
+  end
+
+  defp unicode_roundtrip!(directory, name) do
+    unicode = Path.join(directory, name)
     File.mkdir!(unicode)
     executable = if match?({:win32, _}, :os.type()), do: "計算.exe", else: "計算"
     kernel = Path.join(unicode, executable)

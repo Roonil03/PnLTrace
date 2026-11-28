@@ -15,8 +15,8 @@ defmodule Pnltrace.Kernel do
     unless is_integer(timeout_ms) and timeout_ms in 1..@maximum_timeout,
       do: raise(ArgumentError, "kernel timeout must be between 1 and #{@maximum_timeout} ms")
 
-    kernel = Path.expand(kernel)
-    input = Path.expand(input)
+    kernel = Pnltrace.Paths.expand!(kernel)
+    input = Pnltrace.Paths.expand!(input)
 
     {output, status} =
       case :os.type() do
