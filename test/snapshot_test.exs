@@ -214,6 +214,25 @@ defmodule Pnltrace.SnapshotTest do
   end
 
   @tag :integration
+  test "captures and replays from Unicode input, executable and snapshot paths", %{
+    directory: directory
+  } do
+    unicode = Path.join(directory, "信号 é 😀")
+    File.mkdir!(unicode)
+    executable = if match?({:win32, _}, :os.type()), do: "計算.exe", else: "計算"
+    kernel = Path.join(unicode, executable)
+    File.cp!(kernel!(), kernel)
+    File.chmod!(kernel, 0o700)
+    input = Path.join(unicode, "取引.tsv")
+    File.cp!(Path.expand("examples/trades.tsv"), input)
+    store = Path.join(unicode, "履歴")
+    id = Pnltrace.capture!(input, kernel, store)
+    saved = File.read!(Path.join([store, id, "result.json"]))
+    assert Pnltrace.replay!(id, kernel, store) == saved
+    assert JSON.decode!(saved)["explained_pnl"] == 1460
+  end
+
+  @tag :integration
   @tag skip: not match?({:win32, _}, :os.type())
   test "Windows kernel transport treats paths with shell metacharacters literally", %{
     directory: directory
