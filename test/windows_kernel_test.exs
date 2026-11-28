@@ -156,8 +156,16 @@ defmodule Pnltrace.WindowsKernelTest do
   end
 
   defp fixture_pids(input) do
-    Path.wildcard(input <> ".pid.*")
-    |> Enum.map(fn path -> path |> File.read!() |> String.trim() |> String.to_integer() end)
+    directory = Path.dirname(input)
+    prefix = Path.basename(input) <> ".pid."
+
+    # Windows TEMP may contain an 8.3 directory alias. Read that literal directory
+    # instead of asking a glob to discover the alias among long-name entries.
+    File.ls!(directory)
+    |> Enum.filter(&String.starts_with?(&1, prefix))
+    |> Enum.map(fn name ->
+      Path.join(directory, name) |> File.read!() |> String.trim() |> String.to_integer()
+    end)
   end
 
   defp assert_no_transport_files!(directory) do
