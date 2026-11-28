@@ -47,7 +47,8 @@ defmodule Pnltrace.CLI do
       output =
         case positional do
           ["capture"] ->
-            Pnltrace.capture!(required_option!(options, :input), kernel, store, timeout_ms) <> "\n"
+            Pnltrace.capture!(required_option!(options, :input), kernel, store, timeout_ms) <>
+              "\n"
 
           ["replay", id] ->
             if Keyword.has_key?(options, :input),

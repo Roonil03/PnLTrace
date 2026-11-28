@@ -1,0 +1,12 @@
+.git
+.github
+.agents
+.codex
+.aws
+_build
+deps
+build
+pnltrace
+snapshots
+.verification-docs
+**/.vscode

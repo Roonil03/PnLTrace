@@ -59,7 +59,9 @@ defmodule Pnltrace.KernelTest do
     assert System.monotonic_time(:millisecond) - started < 5_000
     pid = File.read!(input <> ".pid") |> String.trim() |> String.to_integer()
     refute process_alive?(pid)
-    assert Enum.sort(File.ls!(directory)) == Enum.sort([Path.basename(input), Path.basename(input) <> ".pid"])
+
+    assert Enum.sort(File.ls!(directory)) ==
+             Enum.sort([Path.basename(input), Path.basename(input) <> ".pid"])
   end
 
   test "stdout activity cannot extend the execution deadline", %{
@@ -78,8 +80,67 @@ defmodule Pnltrace.KernelTest do
     refute Enum.any?(File.ls!(directory), &String.starts_with?(&1, ".kernel-stdout-"))
   end
 
+  test "capture and replay remove staging directories after a timeout", %{
+    kernel: fixture,
+    input: input,
+    directory: directory
+  } do
+    kernel = Path.join(directory, Path.basename(fixture))
+    File.cp!(fixture, kernel)
+    if match?({:unix, _}, :os.type()), do: File.chmod!(kernel, 0o700)
+    store = Path.join(directory, "snapshots")
+    File.write!(input, "V\t1\t0\n")
+    File.write!(kernel <> ".mode", "hang")
+
+    assert_raise ArgumentError, "kernel timed out after 250 ms", fn ->
+      Pnltrace.capture!(input, kernel, store, 250)
+    end
+
+    assert File.ls!(store) == []
+    capture_stage = File.read!(kernel <> ".input") |> Path.dirname()
+    refute File.exists?(capture_stage)
+
+    result =
+      %{
+        "calculation_version" => "1",
+        "recorded_pnl" => 0,
+        "explained_pnl" => 0,
+        "residual" => 0,
+        "positions" => [],
+        "signals" => [],
+        "fills" => [],
+        "components" =>
+          Map.new(
+            ~w(position_pnl signal_pnl execution_pnl fees net_execution_pnl explained_pnl),
+            &{&1, 0}
+          )
+      }
+      |> Pnltrace.JSON.encode()
+
+    File.write!(kernel <> ".result", result)
+    File.write!(kernel <> ".mode", "snapshot")
+    id = Pnltrace.capture!(input, kernel, store, 5_000)
+    snapshot = Path.join(store, id)
+    saved = Map.new(File.ls!(snapshot), &{&1, File.read!(Path.join(snapshot, &1))})
+    File.write!(kernel <> ".mode", "hang")
+
+    assert_raise ArgumentError, "kernel timed out after 250 ms", fn ->
+      Pnltrace.replay!(id, kernel, store, 250)
+    end
+
+    assert File.ls!(store) == [id]
+    assert Map.new(File.ls!(snapshot), &{&1, File.read!(Path.join(snapshot, &1))}) == saved
+    replay_stage = File.read!(kernel <> ".input") |> Path.dirname()
+    refute File.exists?(replay_stage)
+  end
+
   defp temporary_directory! do
-    directory = Path.join(System.tmp_dir!(), "pnltrace-kernel-test-" <> Base.encode16(:crypto.strong_rand_bytes(8)))
+    directory =
+      Path.join(
+        System.tmp_dir!(),
+        "pnltrace-kernel-test-" <> Base.encode16(:crypto.strong_rand_bytes(8))
+      )
+
     File.mkdir!(directory)
     directory
   end
@@ -96,8 +157,18 @@ defmodule Pnltrace.KernelTest do
       public class KernelFixture {
         public static int Main(string[] args) {
           string mode = File.ReadAllText(args[0]);
+          string executable = System.Reflection.Assembly.GetExecutingAssembly().Location;
+          if (File.Exists(executable + ".mode")) {
+            mode = File.ReadAllText(executable + ".mode");
+            File.WriteAllText(executable + ".input", args[0]);
+          }
           if (mode.StartsWith("exit")) return Int32.Parse(mode.Substring(4));
           Stream output = Console.OpenStandardOutput();
+          if (mode == "snapshot") {
+            byte[] result = File.ReadAllBytes(executable + ".result");
+            output.Write(result, 0, result.Length);
+            return 0;
+          }
           byte[] bytes = new byte[] {0, 255, 65, 10};
           if (mode == "output") {
             byte[] buffer = new byte[262144];
@@ -115,7 +186,8 @@ defmodule Pnltrace.KernelTest do
       """
 
       {output, status} =
-        powershell("Add-Type -TypeDefinition $env:PNLTRACE_TEST_SOURCE -OutputAssembly $env:PNLTRACE_TEST_EXE -OutputType ConsoleApplication",
+        powershell(
+          "Add-Type -TypeDefinition $env:PNLTRACE_TEST_SOURCE -OutputAssembly $env:PNLTRACE_TEST_EXE -OutputType ConsoleApplication",
           env: [{"PNLTRACE_TEST_SOURCE", source}, {"PNLTRACE_TEST_EXE", path}]
         )
 
@@ -124,23 +196,33 @@ defmodule Pnltrace.KernelTest do
     else
       path = Path.join(directory, "fixture & (kernel)")
 
-      File.write!(path, """
-      #!/bin/sh
-      case "$(cat "$1")" in
-        exit7) exit 7 ;;
-        exit124) exit 124 ;;
-        output)
-          i=0
-          while [ "$i" -lt 65536 ]; do printf '\\000\\377A\\n'; i=$((i + 1)); done
-          exit 0 ;;
-        noisy)
-          printf '%s' "$$" > "$1.pid"
-          while :; do printf 'partial output\\n'; done ;;
-        hang)
-          printf '%s' "$$" > "$1.pid"
-          sleep 30 ;;
-      esac
-      """ |> String.replace("\r\n", "\n"))
+      File.write!(
+        path,
+        """
+        #!/bin/sh
+        mode=$(cat "$1")
+        if [ -f "$0.mode" ]; then
+          mode=$(cat "$0.mode")
+          printf '%s' "$1" > "$0.input"
+        fi
+        case "$mode" in
+          exit7) exit 7 ;;
+          exit124) exit 124 ;;
+          snapshot) cat "$0.result"; exit 0 ;;
+          output)
+            i=0
+            while [ "$i" -lt 65536 ]; do printf '\\000\\377A\\n'; i=$((i + 1)); done
+            exit 0 ;;
+          noisy)
+            printf '%s' "$$" > "$1.pid"
+            while :; do printf 'partial output\\n'; done ;;
+          hang)
+            printf '%s' "$$" > "$1.pid"
+            sleep 30 ;;
+        esac
+        """
+        |> String.replace("\r\n", "\n")
+      )
 
       File.chmod!(path, 0o700)
       path
@@ -149,17 +231,38 @@ defmodule Pnltrace.KernelTest do
 
   defp process_alive?(pid) do
     if match?({:win32, _}, :os.type()) do
-      {_, status} = powershell("try { [void][System.Diagnostics.Process]::GetProcessById(#{pid}); exit 0 } catch { exit 1 }")
+      {_, status} =
+        powershell(
+          "try { [void][System.Diagnostics.Process]::GetProcessById(#{pid}); exit 0 } catch { exit 1 }"
+        )
+
       status == 0
     else
-      {_, status} = System.cmd(System.find_executable("kill"), ["-0", Integer.to_string(pid)], stderr_to_stdout: true)
+      {_, status} =
+        System.cmd(System.find_executable("kill"), ["-0", Integer.to_string(pid)],
+          stderr_to_stdout: true
+        )
+
       status == 0
     end
   end
 
   defp powershell(script, options \\ []) do
-    executable = Path.join([System.fetch_env!("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"])
+    executable =
+      Path.join([
+        System.fetch_env!("SystemRoot"),
+        "System32",
+        "WindowsPowerShell",
+        "v1.0",
+        "powershell.exe"
+      ])
+
     encoded = script |> :unicode.characters_to_binary(:utf8, {:utf16, :little}) |> Base.encode64()
-    System.cmd(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], options)
+
+    System.cmd(
+      executable,
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+      options
+    )
   end
 end

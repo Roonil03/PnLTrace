@@ -130,7 +130,9 @@ defmodule Pnltrace.Kernel do
         # so wrappers cannot leave a worker holding the output pipe open.
         kill = System.find_executable("kill") || "/bin/kill"
         {_, status} = System.cmd(kill, ["-KILL", "--", "-#{pid}"], stderr_to_stdout: true)
-        if status != 0, do: System.cmd(kill, ["-KILL", Integer.to_string(pid)], stderr_to_stdout: true)
+
+        if status != 0,
+          do: System.cmd(kill, ["-KILL", Integer.to_string(pid)], stderr_to_stdout: true)
 
         await_exit(port)
 
@@ -193,15 +195,15 @@ defmodule Pnltrace.Kernel do
   end
 
   defp remove_output!(path) do
-      case File.rm(path) do
-        :ok ->
-          :ok
+    case File.rm(path) do
+      :ok ->
+        :ok
 
-        {:error, :enoent} ->
-          :ok
+      {:error, :enoent} ->
+        :ok
 
-        {:error, reason} ->
-          raise File.Error, reason: reason, action: "remove kernel output", path: path
-      end
+      {:error, reason} ->
+        raise File.Error, reason: reason, action: "remove kernel output", path: path
+    end
   end
 end
