@@ -24,4 +24,3 @@ RUN cmake -S kernel -B build -DCMAKE_BUILD_TYPE=Release \
 
 ENTRYPOINT ["escript", "/app/pnltrace"]
 CMD ["--help"]
-

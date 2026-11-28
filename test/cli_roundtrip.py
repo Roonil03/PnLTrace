@@ -77,6 +77,15 @@ def main():
         c_locale = {**os.environ, "LC_ALL": "C", "LANG": "C"}
         assert run("replay", unicode_id, *options, env=c_locale) == unicode_saved
 
+        overflow = root / "overflow.tsv"
+        overflow.write_bytes(b"V\t1\t0\nP\tA\ts\tg\t9223372036854775807\t0\t2\n")
+        failure = subprocess.run(
+            ["escript", "pnltrace", "capture", "--input", overflow, *options],
+            capture_output=True,
+        )
+        assert failure.returncode == 1 and not failure.stdout, failure
+        assert b"integer overflow" in failure.stderr, failure.stderr
+
         result_file.write_bytes(saved + b" ")
         run(*replay, success=False)
         result_file.write_bytes(saved)
