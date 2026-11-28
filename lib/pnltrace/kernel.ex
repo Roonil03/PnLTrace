@@ -3,64 +3,8 @@ defmodule Pnltrace.Kernel do
   @default_timeout 30_000
   @maximum_timeout 2_147_483_647
 
-  @windows_script """
-  $ErrorActionPreference = 'Stop'
-  $ProgressPreference = 'SilentlyContinue'
-  $process = $null
-  $output = $null
-  $copy = $null
-  $status = 1
-  try {
-    $output = [System.IO.File]::Open(
-      $env:PNLTRACE_KERNEL_STDOUT,
-      [System.IO.FileMode]::CreateNew,
-      [System.IO.FileAccess]::Write,
-      [System.IO.FileShare]::None)
-    $info = [System.Diagnostics.ProcessStartInfo]::new()
-    $info.FileName = $env:PNLTRACE_KERNEL_PATH
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $false
-    $info.Arguments = '"' + $env:PNLTRACE_KERNEL_INPUT + '"'
-    $process = [System.Diagnostics.Process]::new()
-    $process.StartInfo = $info
-    if (-not $process.Start()) { throw 'Could not start kernel' }
-    $timer = [System.Diagnostics.Stopwatch]::StartNew()
-    $copy = $process.StandardOutput.BaseStream.CopyToAsync($output)
-    $timeout = [int]$env:PNLTRACE_KERNEL_TIMEOUT
-    if (-not $process.WaitForExit($timeout)) {
-      [System.IO.File]::WriteAllText($env:PNLTRACE_KERNEL_TIMEOUT_FILE, 'timeout')
-      $killer = [System.Diagnostics.ProcessStartInfo]::new()
-      $killer.FileName = $env:SystemRoot + '\\System32\\taskkill.exe'
-      $killer.UseShellExecute = $false
-      $killer.CreateNoWindow = $true
-      $killer.RedirectStandardOutput = $true
-      $killer.RedirectStandardError = $true
-      $killer.Arguments = '/PID ' + $process.Id + ' /T /F'
-      $killProcess = [System.Diagnostics.Process]::Start($killer)
-      try { $killProcess.WaitForExit() } finally { $killProcess.Dispose() }
-      if (-not $process.HasExited) { $process.Kill() }
-      $process.WaitForExit()
-      $copy.GetAwaiter().GetResult()
-      exit 124
-    }
-    $remaining = [Math]::Max(0, $timeout - [int]$timer.ElapsedMilliseconds)
-    if (-not $copy.Wait($remaining)) {
-      [System.IO.File]::WriteAllText($env:PNLTRACE_KERNEL_TIMEOUT_FILE, 'timeout')
-      $process.StandardOutput.Close()
-      exit 124
-    }
-    $copy.GetAwaiter().GetResult()
-    $status = $process.ExitCode
-  } catch {
-    [Console]::Error.WriteLine('pnltrace kernel transport: ' + $_.Exception.Message)
-  } finally {
-    if ($null -ne $output) { $output.Dispose() }
-    if ($null -ne $process) { $process.Dispose() }
-  }
-  exit $status
-  """
+  @external_resource Path.join(__DIR__, "windows_kernel.ps1")
+  @windows_script File.read!(@external_resource)
   @windows_command @windows_script
                    |> :unicode.characters_to_binary(:utf8, {:utf16, :little})
                    |> Base.encode64()
@@ -154,15 +98,13 @@ defmodule Pnltrace.Kernel do
     do: raise(ArgumentError, "kernel timed out after #{timeout_ms} ms")
 
   defp windows_output(kernel, input, timeout_ms) do
-    # OTP's Windows port can drop pending stdout reads when the child exits. This
-    # fixed bridge drains raw bytes before exiting; its own stdout is unused.
+    # OTP can drop pending Windows pipe reads at child exit. The bridge gives the
+    # kernel a raw file handle and owns its entire process tree in a native job.
     spool =
       Path.join(
         Path.dirname(input),
         ".kernel-stdout-" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
       )
-
-    timeout_file = spool <> ".timeout"
 
     powershell =
       Path.join([
@@ -173,25 +115,90 @@ defmodule Pnltrace.Kernel do
         "powershell.exe"
       ])
 
-    try do
-      {_, status} =
-        System.cmd(
-          powershell,
-          ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", @windows_command],
-          env: [
-            {"PNLTRACE_KERNEL_PATH", kernel},
-            {"PNLTRACE_KERNEL_INPUT", input},
-            {"PNLTRACE_KERNEL_STDOUT", spool},
-            {"PNLTRACE_KERNEL_TIMEOUT", Integer.to_string(timeout_ms)},
-            {"PNLTRACE_KERNEL_TIMEOUT_FILE", timeout_file}
-          ]
-        )
+    env = [
+      {"PNLTRACE_KERNEL_PATH", kernel},
+      {"PNLTRACE_KERNEL_INPUT", input},
+      {"PNLTRACE_KERNEL_STDOUT", spool},
+      {"PNLTRACE_KERNEL_TIMEOUT", Integer.to_string(timeout_ms)}
+    ]
 
-      if File.exists?(timeout_file), do: timed_out!(timeout_ms)
+    port =
+      Port.open({:spawn_executable, String.to_charlist(powershell)}, [
+        :binary,
+        :exit_status,
+        :use_stdio,
+        :hide,
+        args:
+          Enum.map(
+            ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", @windows_command],
+            &String.to_charlist/1
+          ),
+        env:
+          Enum.map(env, fn {key, value} ->
+            {String.to_charlist(key), String.to_charlist(value)}
+          end)
+      ])
+
+    try do
+      # Compilation happens before the execution deadline, with its own finite
+      # startup budget. The handshake prevents a late bridge from launching work.
+      deadline = System.monotonic_time(:millisecond) + 15_000
+      status = await_windows_ready(port, "", deadline, timeout_ms)
+      if File.exists?(spool <> ".timeout"), do: timed_out!(timeout_ms)
       {if(status == 0, do: File.read!(spool), else: ""), status}
     after
-      Enum.each([spool, timeout_file], &remove_output!/1)
+      # Closing stdin cancels the native supervisor; closing a Windows port alone
+      # is not guaranteed to terminate the associated operating-system process.
+      if Port.info(port), do: Port.close(port)
+      Enum.each([spool, spool <> ".timeout"], &remove_output!/1)
     end
+  end
+
+  defp await_windows_ready(port, pending, deadline, timeout_ms) do
+    remaining = max(0, deadline - System.monotonic_time(:millisecond))
+
+    receive do
+      {^port, {:data, data}} ->
+        pending = windows_protocol_tail(pending, data)
+
+        cond do
+          System.monotonic_time(:millisecond) >= deadline ->
+            timed_out!(timeout_ms)
+
+          String.contains?(pending, "pnltrace-ready") ->
+            Port.command(port, "start\n")
+            deadline = System.monotonic_time(:millisecond) + timeout_ms + 2_000
+            await_windows_exit(port, deadline, timeout_ms)
+
+          true ->
+            await_windows_ready(port, pending, deadline, timeout_ms)
+        end
+
+      {^port, {:exit_status, status}} ->
+        status
+    after
+      remaining -> timed_out!(timeout_ms)
+    end
+  end
+
+  defp await_windows_exit(port, deadline, timeout_ms) do
+    remaining = max(0, deadline - System.monotonic_time(:millisecond))
+
+    receive do
+      {^port, {:data, _data}} ->
+        if System.monotonic_time(:millisecond) >= deadline, do: timed_out!(timeout_ms)
+        await_windows_exit(port, deadline, timeout_ms)
+
+      {^port, {:exit_status, status}} ->
+        status
+    after
+      remaining -> timed_out!(timeout_ms)
+    end
+  end
+
+  defp windows_protocol_tail(pending, data) do
+    combined = pending <> data
+    binary_part(combined, max(0, byte_size(combined) - 128), min(128, byte_size(combined)))
   end
 
   defp remove_output!(path) do
