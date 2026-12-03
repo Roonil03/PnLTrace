@@ -6,26 +6,43 @@ In the [sample ledger](examples/trades.tsv), opening holdings earn $10.00, the t
 
 ## Try the sample with Docker
 
-With Docker installed, build the image from the repository root:
+The release image for `linux/amd64` uses GitHub Container Registry. Docker Desktop users need Linux containers. After version 0.1.0 is published, pull it and show the CLI help:
 
 ```sh
-docker build -t pnltrace:local .
-docker run --rm pnltrace:local --help
+docker pull --platform linux/amd64 ghcr.io/roonil03/pnltrace:0.1.0
+docker run --rm --platform linux/amd64 ghcr.io/roonil03/pnltrace:0.1.0 --help
 ```
 
-The build compiles the kernel and runs the C++ tests, formatting and compilation checks, the full Elixir suite, and a CLI capture/replay round trip. Capture the bundled sample into a persistent Docker volume:
+Capture the bundled sample into a persistent Docker volume:
 
 ```sh
-docker run --rm -v pnltrace-snapshots:/snapshots pnltrace:local capture --input /app/examples/trades.tsv --kernel /app/build/pnltrace-kernel --store /snapshots
+docker run --rm --platform linux/amd64 -v pnltrace-snapshots:/snapshots ghcr.io/roonil03/pnltrace:0.1.0 capture --input /app/examples/trades.tsv --kernel /app/build/pnltrace-kernel --store /snapshots
 ```
 
-The command prints a snapshot ID. Use it to replay with the same image, so the kernel checksum matches:
+The command prints a 64-character snapshot ID. Replace `SNAPSHOT_ID` below with that value and replay with the same image, so the kernel checksum matches:
 
 ```sh
-docker run --rm -v pnltrace-snapshots:/snapshots pnltrace:local replay SNAPSHOT_ID --kernel /app/build/pnltrace-kernel --store /snapshots
+docker run --rm --platform linux/amd64 -v pnltrace-snapshots:/snapshots ghcr.io/roonil03/pnltrace:0.1.0 replay SNAPSHOT_ID --kernel /app/build/pnltrace-kernel --store /snapshots
 ```
 
-For your own ledger, mount its directory read-only and pass the container path to `--input`. The named volume persists after the container exits.
+Replay prints JSON with `recorded_pnl: 1460`, `explained_pnl: 1460` and `residual: 0` (amounts are cents). The named volume persists after the container exits; keep it and the exact image for future replay.
+
+For your own ledger, mount its directory read-only. From that directory, the following works in a POSIX shell or PowerShell (replace `trades.tsv` with your file name):
+
+```sh
+docker run --rm --platform linux/amd64 --mount "type=bind,source=${PWD},target=/input,readonly" -v pnltrace-snapshots:/snapshots ghcr.io/roonil03/pnltrace:0.1.0 capture --input /input/trades.tsv --kernel /app/build/pnltrace-kernel --store /snapshots
+```
+
+The image runs as UID/GID `10001:10001`. A fresh named volume is initialized with the required ownership. If you use a bind mount for snapshots instead, its directory must be writable by that user and protected from other users' writes, as described under [Snapshot format and audit boundary](#snapshot-format-and-audit-boundary).
+
+To build locally from the repository root:
+
+```sh
+docker build --platform linux/amd64 -t pnltrace:local .
+docker run --rm --platform linux/amd64 pnltrace:local --help
+```
+
+Use `pnltrace:local` in place of the GHCR image in the commands above. The build runs the C++ tests, Elixir formatting and compilation checks, the full Elixir suite, and a CLI capture/replay round trip. The final runtime stage copies only the CLI, kernel and sample from the build, and verifies sample capture/replay again as its default user. The compiler, CMake, Python, sources and tests stay in the build stage.
 
 ## Build and run
 
