@@ -1,7 +1,8 @@
 defmodule Pnltrace do
   @moduledoc "Immutable calculation snapshots and checksum-verified replay."
-  alias Pnltrace.{Canonical, JSON, Paths, Result, Staging}
+  alias Pnltrace.{Canonical, JSON, Paths, Result, Staging, VerifiedFile}
   @metadata_version 1
+  @max_metadata_bytes 16_384
 
   def capture!(
         input,
@@ -45,7 +46,7 @@ defmodule Pnltrace do
       File.write!(Path.join(stage, "result.json"), result, [:exclusive])
       File.write!(Path.join(stage, "metadata.json"), JSON.encode(metadata) <> "\n", [:exclusive])
       destination = Path.join(store, id)
-      publish!(stage, destination, kernel)
+      publish!(stage, destination, kernel, max_output_bytes)
 
       id
     end)
@@ -63,7 +64,7 @@ defmodule Pnltrace do
     kernel = Paths.expand!(kernel)
     temporary_root = Staging.replay_root!()
     directory = Path.join(store, id)
-    {metadata, input, saved} = verify!(directory, kernel)
+    {metadata, input, saved} = verify!(directory, kernel, max_output_bytes)
 
     Staging.with_directory!(temporary_root, "pnltrace-replay-", true, fn stage ->
       # Run against the bytes just verified, without exposing the saved input to the executable.
@@ -83,14 +84,18 @@ defmodule Pnltrace do
     end)
   end
 
-  defp verify!(directory, kernel) do
+  defp verify!(directory, kernel, max_output_bytes) do
     require_type!(directory, :directory)
 
     Enum.each(["metadata.json", "input.tsv", "result.json"], fn name ->
       require_type!(Path.join(directory, name), :regular)
     end)
 
-    metadata = directory |> Path.join("metadata.json") |> File.read!() |> JSON.decode!()
+    metadata =
+      directory
+      |> Path.join("metadata.json")
+      |> VerifiedFile.read!(@max_metadata_bytes)
+      |> JSON.decode!()
 
     unless is_map(metadata) and metadata["snapshot_version"] === @metadata_version,
       do: raise(ArgumentError, "unsupported snapshot metadata")
@@ -101,23 +106,33 @@ defmodule Pnltrace do
            ) and utc_timestamp?(metadata["created_at"]),
            do: raise(ArgumentError, "invalid snapshot metadata")
 
-    input = File.read!(Path.join(directory, "input.tsv"))
-    result = File.read!(Path.join(directory, "result.json"))
-
-    unless input == Canonical.normalize!(input),
-      do: raise(ArgumentError, "snapshot input is not canonical")
-
-    unless hash(input) == metadata["input_sha256"] and hash(result) == metadata["result_sha256"],
-      do: raise(ArgumentError, "snapshot checksum mismatch")
-
-    unless file_hash!(kernel) == metadata["kernel_sha256"],
-      do: raise(ArgumentError, "kernel checksum mismatch")
-
+    # Bind metadata to the requested directory before reading ledger or result.
     expected_id =
       snapshot_id(metadata["input_sha256"], metadata["kernel_sha256"], metadata["result_sha256"])
 
     unless metadata["snapshot_id"] == expected_id and Path.basename(directory) == expected_id,
       do: raise(ArgumentError, "snapshot identity mismatch")
+
+    input =
+      VerifiedFile.read!(
+        Path.join(directory, "input.tsv"),
+        Canonical.max_input_bytes(),
+        metadata["input_sha256"]
+      )
+
+    result =
+      VerifiedFile.read!(
+        Path.join(directory, "result.json"),
+        max_output_bytes,
+        metadata["result_sha256"]
+      )
+
+    unless file_hash!(kernel) == metadata["kernel_sha256"],
+      do: raise(ArgumentError, "kernel checksum mismatch")
+
+    # Both checksums have passed. Normalize and parse only the retained bytes.
+    unless input == Canonical.normalize!(input),
+      do: raise(ArgumentError, "snapshot input is not canonical")
 
     parsed = Result.validate!(result, input)
 
@@ -127,12 +142,12 @@ defmodule Pnltrace do
     {metadata, input, result}
   end
 
-  defp publish!(stage, destination, kernel) do
+  defp publish!(stage, destination, kernel, max_output_bytes) do
     # Check existing paths first: POSIX rename can replace an empty directory. Concurrent
     # captures publish complete, nonempty directories, so a competing rename fails safely.
     case File.lstat(destination) do
       {:ok, _} ->
-        verify!(destination, kernel)
+        verify!(destination, kernel, max_output_bytes)
 
       {:error, :enoent} ->
         case File.rename(stage, destination) do
@@ -140,7 +155,7 @@ defmodule Pnltrace do
             :ok
 
           {:error, reason} when reason in [:eexist, :enotempty, :eacces] ->
-            verify!(destination, kernel)
+            verify!(destination, kernel, max_output_bytes)
 
           {:error, reason} ->
             raise File.Error, reason: reason, action: "publish snapshot", path: destination
@@ -176,6 +191,6 @@ defmodule Pnltrace do
           input_hash <> "\n" <> kernel_hash <> "\n" <> result_hash <> "\n"
       )
 
-  defp file_hash!(path), do: path |> File.read!() |> hash()
+  defp file_hash!(path), do: VerifiedFile.hash!(path)
   defp hash(data), do: :crypto.hash(:sha256, data) |> Base.encode16(case: :lower)
 end

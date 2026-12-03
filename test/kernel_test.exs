@@ -170,8 +170,15 @@ defmodule Pnltrace.KernelTest do
       saved = Map.new(File.ls!(snapshot), &{&1, File.read!(Path.join(snapshot, &1))})
       File.write!(kernel <> ".mode", mode)
 
-      assert_raise ArgumentError, message, fn ->
-        Pnltrace.replay!(id, kernel, store, timeout, maximum)
+      # A replay budget must first admit the saved result, then constrain the
+      # replacement producer. Archive limits are tested separately.
+      replay_maximum = if mode == "output", do: byte_size(result), else: maximum
+
+      replay_message =
+        if mode == "output", do: "kernel stdout exceeded #{replay_maximum} bytes", else: message
+
+      assert_raise ArgumentError, replay_message, fn ->
+        Pnltrace.replay!(id, kernel, store, timeout, replay_maximum)
       end
 
       assert File.ls!(store) == [id]
