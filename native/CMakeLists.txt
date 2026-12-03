@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.16)
+project(pnltrace_supervisor LANGUAGES CXX)
+add_executable(pnltrace-unix-supervisor unix_supervisor.cpp)
+target_compile_features(pnltrace-unix-supervisor PRIVATE cxx_std_17)
+target_compile_options(pnltrace-unix-supervisor PRIVATE -Wall -Wextra -Wpedantic -Werror)
+set_target_properties(pnltrace-unix-supervisor PROPERTIES CXX_EXTENSIONS OFF)
+foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+  set_target_properties(pnltrace-unix-supervisor PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY_${config} "${CMAKE_CURRENT_BINARY_DIR}")
+endforeach()

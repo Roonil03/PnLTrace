@@ -104,6 +104,18 @@ def main():
         capture = ["capture", "--input", ledger, *options]
         snapshot_id = run(*capture).decode("ascii").strip()
         assert re.fullmatch("[0-9a-f]{64}", snapshot_id)
+        # The installed escript carries its supervisor. Its source tree and
+        # native build directory are not needed from the invocation directory.
+        installed = root / "installed cli"
+        installed.mkdir()
+        cli = installed / "pnltrace"
+        shutil.copy2("pnltrace", cli)
+        standalone = subprocess.run(
+            [shutil.which("escript"), str(cli), *map(str, capture)],
+            cwd=installed, capture_output=True, check=False,
+        )
+        assert standalone.returncode == 0, standalone.stderr
+        assert standalone.stdout.decode("ascii").strip() == snapshot_id
         snapshot = store / snapshot_id
         metadata_path = snapshot / "metadata.json"
         original_metadata = metadata_path.read_bytes()

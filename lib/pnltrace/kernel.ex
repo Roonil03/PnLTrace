@@ -5,6 +5,17 @@ defmodule Pnltrace.Kernel do
   @default_max_output_bytes 16_777_216
   @maximum_output_bytes 2_147_483_647
 
+  if match?({:unix, _}, :os.type()) do
+    @external_resource Path.join([
+                         Mix.Project.build_path(),
+                         "pnltrace_native",
+                         "pnltrace-unix-supervisor"
+                       ])
+    @unix_helper File.read!(@external_resource)
+  else
+    @unix_helper nil
+  end
+
   @external_resource Path.join(__DIR__, "windows_kernel.ps1")
   @windows_script File.read!(@external_resource)
   @windows_command @windows_script
@@ -44,75 +55,46 @@ defmodule Pnltrace.Kernel do
   end
 
   defp unix_output(kernel, input, timeout_ms, max_output_bytes) do
-    port =
-      Port.open({:spawn_executable, String.to_charlist(kernel)}, [
-        :binary,
-        :exit_status,
-        :use_stdio,
-        :hide,
-        args: [String.to_charlist(input)]
-      ])
+    # Each invocation gets a private, exclusively created directory. The helper
+    # bytes come from the compiled application, never from a capture stage.
+    directory =
+      Path.join(
+        Pnltrace.Paths.unix_supervisor_root!(),
+        "pnltrace-supervisor-" <> Base.encode16(:crypto.strong_rand_bytes(16))
+      )
+
+    # mkdir's mode is applied atomically, even with a permissive caller umask.
+    case System.cmd("/bin/mkdir", ["-m", "700", directory], stderr_to_stdout: true) do
+      {_, 0} ->
+        :ok
+
+      {message, _} ->
+        raise ArgumentError, "could not create private supervisor directory: #{message}"
+    end
 
     try do
-      deadline = System.monotonic_time(:millisecond) + timeout_ms
-      collect_output(port, [], 0, deadline, timeout_ms, max_output_bytes)
+      helper = Path.join(directory, "supervisor")
+      File.write!(helper, @unix_helper, [:binary, :write, :exclusive])
+      File.chmod!(helper, 0o700)
+
+      port =
+        Port.open({:spawn_executable, String.to_charlist(helper)}, [
+          :binary,
+          :exit_status,
+          :use_stdio,
+          :hide,
+          args:
+            Enum.map(
+              [kernel, input, Integer.to_string(timeout_ms), Integer.to_string(max_output_bytes)],
+              &String.to_charlist/1
+            )
+        ])
+
+      # The running executable stays mapped after unlinking. Remove it before
+      # starting kernel work, including when the owning BEAM process is killed.
+      supervised_output(port, timeout_ms, max_output_bytes, fn -> File.rm_rf!(directory) end)
     after
-      if Port.info(port), do: Port.close(port)
-    end
-  end
-
-  defp collect_output(port, chunks, size, deadline, timeout_ms, max_output_bytes) do
-    remaining = max(0, deadline - System.monotonic_time(:millisecond))
-
-    receive do
-      {^port, {:data, data}} ->
-        if System.monotonic_time(:millisecond) >= deadline do
-          stop_unix_kernel(port)
-          timed_out!(timeout_ms)
-        end
-
-        size = size + byte_size(data)
-
-        if size > max_output_bytes do
-          stop_unix_kernel(port)
-          output_limit!(max_output_bytes)
-        end
-
-        collect_output(port, [data | chunks], size, deadline, timeout_ms, max_output_bytes)
-
-      {^port, {:exit_status, status}} ->
-        {chunks |> Enum.reverse() |> IO.iodata_to_binary(), status}
-    after
-      remaining ->
-        stop_unix_kernel(port)
-        timed_out!(timeout_ms)
-    end
-  end
-
-  defp stop_unix_kernel(port) do
-    case Port.info(port, :os_pid) do
-      {:os_pid, pid} ->
-        # OTP gives each Unix port child its own process group. Kill the group
-        # so wrappers cannot leave a worker holding the output pipe open.
-        kill = System.find_executable("kill") || "/bin/kill"
-        {_, status} = System.cmd(kill, ["-KILL", "--", "-#{pid}"], stderr_to_stdout: true)
-
-        if status != 0,
-          do: System.cmd(kill, ["-KILL", Integer.to_string(pid)], stderr_to_stdout: true)
-
-        await_exit(port)
-
-      nil ->
-        :ok
-    end
-  end
-
-  defp await_exit(port) do
-    receive do
-      {^port, {:data, _}} -> await_exit(port)
-      {^port, {:exit_status, _}} -> :ok
-    after
-      5_000 -> :ok
+      File.rm_rf!(directory)
     end
   end
 
@@ -159,20 +141,25 @@ defmodule Pnltrace.Kernel do
           end)
       ])
 
+    supervised_output(port, timeout_ms, max_output_bytes)
+  end
+
+  defp supervised_output(port, timeout_ms, max_output_bytes, ready \\ fn -> :ok end) do
     try do
       deadline = System.monotonic_time(:millisecond) + 15_000
-      {"pnltrace-ready", ""} = windows_line(port, "", deadline, timeout_ms)
+      {"pnltrace-ready", ""} = transport_line(port, "", deadline, timeout_ms)
+      ready.()
       Port.command(port, "start\n")
       deadline = System.monotonic_time(:millisecond) + timeout_ms + 15_000
-      windows_frames(port, "", [], 0, deadline, timeout_ms, max_output_bytes)
+      transport_frames(port, "", [], 0, deadline, timeout_ms, max_output_bytes)
     after
-      # EOF on stdin cancels the supervisor and closes its kill-on-close job.
+      # EOF cancels the supervisor's owned process group or kill-on-close job.
       if Port.info(port), do: Port.close(port)
     end
   end
 
-  defp windows_frames(port, pending, chunks, size, deadline, timeout_ms, max_output_bytes) do
-    {line, pending} = windows_line(port, pending, deadline, timeout_ms)
+  defp transport_frames(port, pending, chunks, size, deadline, timeout_ms, max_output_bytes) do
+    {line, pending} = transport_line(port, pending, deadline, timeout_ms)
 
     case line do
       "data:" <> encoded ->
@@ -181,7 +168,7 @@ defmodule Pnltrace.Kernel do
         if size > max_output_bytes, do: output_limit!(max_output_bytes)
         Port.command(port, "ack\n")
 
-        windows_frames(
+        transport_frames(
           port,
           pending,
           [data | chunks],
@@ -193,17 +180,17 @@ defmodule Pnltrace.Kernel do
 
       "exit:" <> status ->
         Port.command(port, "ack\n")
-        await_windows_exit(port, deadline, timeout_ms)
+        await_transport_exit(port, deadline, timeout_ms)
         {chunks |> Enum.reverse() |> IO.iodata_to_binary(), String.to_integer(status)}
 
       "timeout" ->
         Port.command(port, "ack\n")
-        await_windows_exit(port, deadline, timeout_ms)
+        await_transport_exit(port, deadline, timeout_ms)
         timed_out!(timeout_ms)
 
       "limit" ->
         Port.command(port, "ack\n")
-        await_windows_exit(port, deadline, timeout_ms)
+        await_transport_exit(port, deadline, timeout_ms)
         output_limit!(max_output_bytes)
 
       _ ->
@@ -211,7 +198,7 @@ defmodule Pnltrace.Kernel do
     end
   end
 
-  defp windows_line(port, pending, deadline, timeout_ms) do
+  defp transport_line(port, pending, deadline, timeout_ms) do
     case :binary.match(pending, "\n") do
       {index, 1} ->
         <<line::binary-size(index), "\n", rest::binary>> = pending
@@ -226,7 +213,7 @@ defmodule Pnltrace.Kernel do
         receive do
           {^port, {:data, data}} ->
             if System.monotonic_time(:millisecond) >= deadline, do: timed_out!(timeout_ms)
-            windows_line(port, pending <> data, deadline, timeout_ms)
+            transport_line(port, pending <> data, deadline, timeout_ms)
 
           {^port, {:exit_status, status}} ->
             raise ArgumentError, "kernel transport exited before result with status #{status}"
@@ -236,7 +223,7 @@ defmodule Pnltrace.Kernel do
     end
   end
 
-  defp await_windows_exit(port, deadline, timeout_ms) do
+  defp await_transport_exit(port, deadline, timeout_ms) do
     remaining = max(0, deadline - System.monotonic_time(:millisecond))
 
     receive do
