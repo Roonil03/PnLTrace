@@ -81,6 +81,8 @@ For the whole ledger, total explained P&L is the sum of position explained P&L, 
 
 The output includes `calculation_version`, `recorded_pnl`, `explained_pnl`, `residual`, `components`, and position, signal and fill detail arrays. The decomposition is an accounting identity under the supplied reference prices, not a causal estimate of a strategy's performance. A residual identifies an amount outside the supplied explanation and should be investigated, not silently allocated.
 
+The kernel emits JSON Unicode escapes for all characters with the Unicode [Bidi_Control property](https://www.unicode.org/Public/UCD/latest/ucd/PropList.txt). Decoding recovers the original identifier; ordinary right-to-left letters retain their UTF-8 spelling. Existing snapshots remain replayable with their original executable and saved bytes. Applications that decode identifiers for display must handle bidirectional formatting in their own display layer.
+
 The sample holds 10 shares from 10000 to 10100 cents and buys 5 shares at 10004 against a 10000 reference, with a 20-cent fee. It explains 1000 cents of position P&L, 500 cents of signal P&L and −40 cents of net execution P&L. Recorded and explained P&L are both 1460 cents, so residual is zero.
 
 ## Snapshot format and audit boundary

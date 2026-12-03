@@ -79,9 +79,32 @@ void identifier(const std::string& value) {
 
 std::string quote(const std::string& value) {
     std::string result = "\"";
-    for (const char c : value) {
-        if (c == '\\' || c == '"') result += '\\';
-        result += c;
+    // All callers pass identifiers already checked by identifier(). Decode only
+    // to select Bidi_Control escapes; preserve every other UTF-8 byte exactly.
+    constexpr char hex[] = "0123456789abcdef";
+    for (std::size_t i = 0; i < value.size();) {
+        const auto begin = i;
+        const auto first = static_cast<unsigned char>(value[i++]);
+        std::uint32_t code = first;
+        unsigned count = 0;
+        if (first >= 0xf0) { code = first & 0x07U; count = 3; }
+        else if (first >= 0xe0) { code = first & 0x0fU; count = 2; }
+        else if (first >= 0xc2) { code = first & 0x1fU; count = 1; }
+        while (count > 0) {
+            --count;
+            code = (code << 6U) | (static_cast<unsigned char>(value[i++]) & 0x3fU);
+        }
+
+        // Unicode PropList.txt: Bidi_Control (all twelve code points).
+        // https://www.unicode.org/Public/UCD/latest/ucd/PropList.txt
+        if (code == 0x061c || code == 0x200e || code == 0x200f ||
+            (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)) {
+            result += "\\u";
+            for (int shift = 12; shift >= 0; shift -= 4) result += hex[(code >> shift) & 0x0fU];
+        } else {
+            if (code == '\\' || code == '"') result += '\\';
+            result.append(value, begin, i - begin);
+        }
     }
     return result + '"';
 }
