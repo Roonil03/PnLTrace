@@ -60,9 +60,8 @@ defmodule Pnltrace.Paths do
 
     root
     |> Path.split()
-    |> Enum.reduce("", fn part, parent ->
-      path = Path.join(parent, part)
-
+    |> Enum.scan(fn part, parent -> Path.join(parent, part) end)
+    |> Enum.each(fn path ->
       case File.lstat(path) do
         {:ok, %{type: :directory, uid: owner, mode: mode}} when owner == 0 or owner == uid ->
           unless Bitwise.band(mode, 0o022) == 0 or Bitwise.band(mode, 0o1000) != 0,
@@ -71,9 +70,9 @@ defmodule Pnltrace.Paths do
         _ ->
           unsafe_supervisor_root!()
       end
-
-      path
     end)
+
+    root
   end
 
   defp unsafe_supervisor_root!,
