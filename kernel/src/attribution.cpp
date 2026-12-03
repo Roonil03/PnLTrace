@@ -53,6 +53,7 @@ Int integer(const std::string& value) {
 
 // Accept Unicode identifiers, rejecting malformed UTF-8 and control characters.
 void identifier(const std::string& value) {
+    if (value.size() > max_identifier_bytes) fail("identifier byte limit exceeded");
     if (value.empty()) fail("empty identifier");
     for (std::size_t i = 0; i < value.size();) {
         const auto first = static_cast<unsigned char>(value[i++]);
@@ -108,11 +109,35 @@ struct Fill {
     Components components;
 };
 
-std::vector<std::string> split(const std::string& line) {
+// Read at most one bounded record. Count original bytes, including terminators.
+bool read_record(std::istream& input, std::string& line, std::size_t& bytes, std::size_t records) {
+    line.clear();
+    char c = 0;
+    while (input.get(c)) {
+        if (++bytes > max_input_bytes) fail("input byte limit exceeded");
+        if (records > max_rows) fail("row count limit exceeded");
+        if (c == '\n') {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.size() > max_record_bytes) fail("record byte limit exceeded");
+            return true;
+        }
+        line += c;
+        // Permit one pending CR only if it could be part of a CRLF terminator.
+        if (line.size() > max_record_bytes &&
+            !(line.size() == max_record_bytes + 1 && c == '\r')) fail("record byte limit exceeded");
+    }
+    if (line.size() > max_record_bytes) fail("record byte limit exceeded");
+    return !line.empty();
+}
+
+std::vector<std::string> split(const std::string& line, std::size_t allowed) {
     std::vector<std::string> fields;
     std::size_t begin = 0;
     while (true) {
         const auto end = line.find('\t', begin);
+        if (fields.size() + 1 == allowed && end != std::string::npos)
+            fail(allowed == 3 ? "expected V<TAB>1<TAB>recorded_pnl" :
+                 allowed == 1 ? "unknown record type" : "record field count exceeded");
         fields.push_back(line.substr(begin, end == std::string::npos ? end : end - begin));
         if (end == std::string::npos) return fields;
         begin = end + 1;
@@ -143,13 +168,14 @@ std::string attribute(std::istream& input) {
     Int recorded = 0;
     std::string line;
     std::size_t line_number = 0;
+    std::size_t input_bytes = 0;
     bool trades_started = false;
-    while (std::getline(input, line)) {
+    while (read_record(input, line, input_bytes, line_number)) {
         ++line_number;
-        // A CR belongs to a CRLF terminator only if getline consumed an LF.
-        if (!input.eof() && !line.empty() && line.back() == '\r') line.pop_back();
-        const auto fields = split(line);
         try {
+            const auto allowed = line_number == 1 ? 3U : line.compare(0, 2, "P\t") == 0 ? 7U :
+                                 line.compare(0, 2, "T\t") == 0 ? 9U : 1U;
+            const auto fields = split(line, allowed);
             if (line_number == 1) {
                 if (fields.size() != 3 || fields[0] != "V" || fields[1] != "1") fail("expected V<TAB>1<TAB>recorded_pnl");
                 recorded = integer(fields[2]);

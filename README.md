@@ -65,6 +65,8 @@ All amounts are signed 64-bit integer cents; quantities are integer shares. Opti
 
 Opening and closing marks are carried by `P` records; fill reference prices and costs are carried by `T` records. This single ledger is the ingest surface: convert upstream exports into this explicit format before capture. All marks and prices must use the same currency/unit convention. Currency conversion, corporate actions, fractional shares and automatic market-data retrieval are outside version 1.
 
+Both the CLI and standalone kernel enforce a 1,048,576-byte input limit (including terminators), a 4,096-byte record limit (excluding LF or CRLF), at most 10,000 data rows after the header, and at most 256 UTF-8 bytes per identifier. Capture reads fixed-size chunks, validates the header before subsequent records, and rejects extra fields without splitting the rest of the row. Signs and leading zeros remain accepted within these limits; signed 64-bit magnitude is checked before arbitrary-precision conversion. Canonical input must also fit the input-byte limit: if adding the final LF grows a near-limit ledger beyond it, capture rejects it. The standalone kernel does not add an input terminator.
+
 ## Explanation
 
 For each position and fill:
