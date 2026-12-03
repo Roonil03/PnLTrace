@@ -60,9 +60,10 @@ def main():
         replay = ["replay", snapshot_id, *options]
         assert run(*replay) == saved
         assert run(*replay, "--max-output-bytes", str(len(saved))) == saved
-        for command in (capture, replay):
-            error = run(*command, "--max-output-bytes", str(len(saved) - 1), success=False)
-            assert f"kernel stdout exceeded {len(saved) - 1} bytes".encode() in error
+        error = run(*capture, "--max-output-bytes", str(len(saved) - 1), success=False)
+        assert f"kernel stdout exceeded {len(saved) - 1} bytes".encode() in error
+        error = run(*replay, "--max-output-bytes", str(len(saved) - 1), success=False)
+        assert f"snapshot result.json exceeds {len(saved) - 1} bytes".encode() in error
         assert sorted(path.name for path in store.iterdir()) == [snapshot_id]
         result = json.loads(saved)
         assert (result["recorded_pnl"], result["explained_pnl"], result["residual"]) == (1460, 1460, 0)
