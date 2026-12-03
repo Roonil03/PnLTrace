@@ -97,10 +97,25 @@ def main():
         for invalid_timeout in ("0", "-1", "2147483648", "abc"):
             run("capture", "--input", ledger, "--kernel", kernel, "--store", store,
                 "--timeout-ms", invalid_timeout, success=False)
+        for invalid_limit in ("0", "-1", "2147483648", "abc"):
+            run("capture", "--input", ledger, "--kernel", kernel, "--store", store,
+                "--max-output-bytes", invalid_limit, success=False)
         assert not store.exists()
         capture = ["capture", "--input", ledger, *options]
         snapshot_id = run(*capture).decode("ascii").strip()
         assert re.fullmatch("[0-9a-f]{64}", snapshot_id)
+        # The installed escript carries its supervisor. Its source tree and
+        # native build directory are not needed from the invocation directory.
+        installed = root / "installed cli"
+        installed.mkdir()
+        cli = installed / "pnltrace"
+        shutil.copy2("pnltrace", cli)
+        standalone = subprocess.run(
+            [shutil.which("escript"), str(cli), *map(str, capture)],
+            cwd=installed, capture_output=True, check=False,
+        )
+        assert standalone.returncode == 0, standalone.stderr
+        assert standalone.stdout.decode("ascii").strip() == snapshot_id
         snapshot = store / snapshot_id
         metadata_path = snapshot / "metadata.json"
         original_metadata = metadata_path.read_bytes()
@@ -111,6 +126,11 @@ def main():
         saved = result_file.read_bytes()
         replay = ["replay", snapshot_id, *options]
         assert run(*replay) == saved
+        assert run(*replay, "--max-output-bytes", str(len(saved))) == saved
+        for command in (capture, replay):
+            error = run(*command, "--max-output-bytes", str(len(saved) - 1), success=False)
+            assert f"kernel stdout exceeded {len(saved) - 1} bytes".encode() in error
+        assert sorted(path.name for path in store.iterdir()) == [snapshot_id]
         result = json.loads(saved)
         assert (result["recorded_pnl"], result["explained_pnl"], result["residual"]) == (1460, 1460, 0)
         meta = json.loads(original_metadata)

@@ -3,7 +3,13 @@ defmodule Pnltrace do
   alias Pnltrace.{Canonical, JSON, Paths, Result, Staging}
   @metadata_version 1
 
-  def capture!(input, kernel, store, timeout_ms \\ Pnltrace.Kernel.default_timeout()) do
+  def capture!(
+        input,
+        kernel,
+        store,
+        timeout_ms \\ Pnltrace.Kernel.default_timeout(),
+        max_output_bytes \\ Pnltrace.Kernel.default_max_output_bytes()
+      ) do
     input = Paths.expand!(input)
     kernel = Paths.expand!(kernel)
     store = Paths.expand!(store)
@@ -13,7 +19,7 @@ defmodule Pnltrace do
     Staging.with_directory!(store, ".capture-", false, fn stage ->
       input_path = Path.join(stage, "input.tsv")
       File.write!(input_path, canonical, [:exclusive])
-      result = Pnltrace.Kernel.run!(kernel, input_path, timeout_ms)
+      result = Pnltrace.Kernel.run!(kernel, input_path, timeout_ms, max_output_bytes)
 
       unless Canonical.read!(input_path) == canonical,
         do: raise(ArgumentError, "input changed during calculation")
@@ -45,7 +51,13 @@ defmodule Pnltrace do
     end)
   end
 
-  def replay!(id, kernel, store, timeout_ms \\ Pnltrace.Kernel.default_timeout()) do
+  def replay!(
+        id,
+        kernel,
+        store,
+        timeout_ms \\ Pnltrace.Kernel.default_timeout(),
+        max_output_bytes \\ Pnltrace.Kernel.default_max_output_bytes()
+      ) do
     unless sha256?(id), do: raise(ArgumentError, "invalid snapshot ID")
     store = Paths.expand!(store)
     kernel = Paths.expand!(kernel)
@@ -57,7 +69,7 @@ defmodule Pnltrace do
       # Run against the bytes just verified, without exposing the saved input to the executable.
       input_path = Path.join(stage, "input.tsv")
       File.write!(input_path, input, [:exclusive])
-      result = Pnltrace.Kernel.run!(kernel, input_path, timeout_ms)
+      result = Pnltrace.Kernel.run!(kernel, input_path, timeout_ms, max_output_bytes)
       Result.validate!(result, input)
 
       unless Canonical.read!(input_path) == input,
