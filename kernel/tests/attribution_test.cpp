@@ -51,6 +51,26 @@ void golden() {
     require(run(original.substr(0, original.size() - 1)) == expected, "final newline changes output");
 }
 
+void bidirectional_json() {
+    const std::vector<std::pair<std::string, std::string>> controls = {
+        {u8"\u061c", "\\u061c"}, {u8"\u200e", "\\u200e"}, {u8"\u200f", "\\u200f"},
+        {u8"\u202a", "\\u202a"}, {u8"\u202b", "\\u202b"}, {u8"\u202c", "\\u202c"},
+        {u8"\u202d", "\\u202d"}, {u8"\u202e", "\\u202e"}, {u8"\u2066", "\\u2066"},
+        {u8"\u2067", "\\u2067"}, {u8"\u2068", "\\u2068"}, {u8"\u2069", "\\u2069"}
+    };
+    for (const auto& control : controls) {
+        const auto id = "left" + control.first + "right";
+        const auto escaped = "left" + control.second + "right";
+        const auto output = run("V\t1\t0\nP\t" + id + "\t" + id + "\t" + id + "\t0\t0\t0\nT\t" +
+                                id + "\t" + id + "\t" + id + "\t" + id + "\t1\t0\t0\t0\n");
+        require(output.find(control.first) == std::string::npos, "raw Bidi_Control in JSON");
+        for (const auto& field : {"instrument", "strategy", "signal", "fill_id"})
+            has(output, std::string("\"") + field + "\":\"" + escaped + "\"");
+    }
+    const auto rtl = std::string(u8"\u05e9\u05dc\u05d5\u05dd \u0633\u0644\u0627\u0645");
+    has(run("V\t1\t0\nP\t" + rtl + "\ts\tg\t0\t0\t0\n"), "\"instrument\":\"" + rtl + "\"");
+}
+
 void economics() {
     // A short position covered in full, a new long, and a fee rebate.
     const auto result = run("V\t1\t109\nP\tSHORT\ts\ta\t-5\t100\t90\nP\tLONG\ts\ta\t0\t0\t110\n"
@@ -312,7 +332,7 @@ void independent_details() {
 
 int main() {
     try {
-        golden(); economics(); malformed(); boundaries(); input_edges(); intermediate_overflows();
+        golden(); bidirectional_json(); economics(); malformed(); boundaries(); input_edges(); intermediate_overflows();
         permutation_and_conservation(); independent_details();
         std::cout << checks << " checks passed\n";
         return 0;

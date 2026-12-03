@@ -81,6 +81,50 @@ defmodule Pnltrace.SnapshotTest do
   end
 
   @tag :integration
+  test "escapes all Bidi_Control characters while retaining decoded identities and RTL letters",
+       %{
+         directory: directory
+       } do
+    controls =
+      [0x061C, 0x200E, 0x200F] ++ Enum.to_list(0x202A..0x202E) ++ Enum.to_list(0x2066..0x2069)
+
+    rtl = "שלום سلام"
+    id = rtl <> "-" <> Enum.map_join(controls, &<<&1::utf8>>) <> "-\"\\"
+    input = Path.join(directory, "direction.tsv")
+
+    File.write!(
+      input,
+      "V\t1\t0\nP\t#{id}\t#{id}\t#{id}\t0\t0\t0\nT\t#{id}\t#{id}\t#{id}\t#{id}\t1\t0\t0\t0\n"
+    )
+
+    store = Path.join(directory, "snapshots")
+    snapshot = Pnltrace.capture!(input, kernel!(), store)
+    saved = File.read!(Path.join([store, snapshot, "result.json"]))
+
+    for code <- controls do
+      refute String.contains?(saved, <<code::utf8>>)
+
+      escape =
+        "\\u" <>
+          (code |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(4, "0"))
+
+      assert String.contains?(saved, escape)
+    end
+
+    assert String.contains?(saved, rtl)
+    decoded = JSON.decode!(saved)
+
+    for collection <- ["positions", "signals", "fills"], field <- ["strategy", "signal"] do
+      assert hd(decoded[collection])[field] == id
+    end
+
+    assert hd(decoded["positions"])["instrument"] == id
+    assert hd(decoded["fills"])["instrument"] == id
+    assert hd(decoded["fills"])["fill_id"] == id
+    assert Pnltrace.replay!(snapshot, kernel!(), store) == saved
+  end
+
+  @tag :integration
   @tag skip: match?({:win32, _}, :os.type())
   test "rejects successful wrappers printing stale but valid kernel output", %{
     directory: directory
