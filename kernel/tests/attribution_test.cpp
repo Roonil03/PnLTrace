@@ -51,6 +51,58 @@ void golden() {
     require(run(original.substr(0, original.size() - 1)) == expected, "final newline changes output");
 }
 
+void bidirectional_json() {
+    const std::vector<std::pair<std::string, std::string>> controls = {
+        {u8"\u061c", "\\u061c"}, {u8"\u200e", "\\u200e"}, {u8"\u200f", "\\u200f"},
+        {u8"\u202a", "\\u202a"}, {u8"\u202b", "\\u202b"}, {u8"\u202c", "\\u202c"},
+        {u8"\u202d", "\\u202d"}, {u8"\u202e", "\\u202e"}, {u8"\u2066", "\\u2066"},
+        {u8"\u2067", "\\u2067"}, {u8"\u2068", "\\u2068"}, {u8"\u2069", "\\u2069"}
+    };
+    for (const auto& control : controls) {
+        const auto id = "left" + control.first + "right";
+        const auto escaped = "left" + control.second + "right";
+        const auto output = run("V\t1\t0\nP\t" + id + "\t" + id + "\t" + id + "\t0\t0\t0\nT\t" +
+                                id + "\t" + id + "\t" + id + "\t" + id + "\t1\t0\t0\t0\n");
+        require(output.find(control.first) == std::string::npos, "raw Bidi_Control in JSON");
+        for (const auto& field : {"instrument", "strategy", "signal", "fill_id"})
+            has(output, std::string("\"") + field + "\":\"" + escaped + "\"");
+    }
+    const auto rtl = std::string(u8"\u05e9\u05dc\u05d5\u05dd \u0633\u0644\u0627\u0645");
+    has(run("V\t1\t0\nP\t" + rtl + "\ts\tg\t0\t0\t0\n"), "\"instrument\":\"" + rtl + "\"");
+}
+
+void parsing_limits() {
+    const auto header = std::string("V\t1\t") + std::string(pnltrace::max_record_bytes - 4, '0');
+    require(run(header) == run("V\t1\t0\n"), "record limit changes result");
+    require(run(header + "\r\n") == run("V\t1\t0\n"), "CRLF counts as record bytes");
+    rejects(header + "0", "record byte limit");
+    rejects("V\t2\t0\n" + std::string(pnltrace::max_record_bytes + 1, 'x'), "expected V");
+    rejects("V\t1\t0\nP\t" + std::string(100, '\t'), "field count");
+    const auto id = std::string(pnltrace::max_identifier_bytes, 'a');
+    has(run("V\t1\t0\nP\t" + id + "\ts\tg\t0\t0\t0\n"), id);
+    rejects("V\t1\t0\nP\t" + id + "a\ts\tg\t0\t0\t0\n", "identifier byte limit");
+    std::string rows = "V\t1\t0\n";
+    for (std::size_t i = 0; i < pnltrace::max_rows; ++i) rows += "P\tI" + std::to_string(i) + "\ts\tg\t0\t0\t0\n";
+    has(run(rows), "\"explained_pnl\":0");
+    rejects(rows + "P\textra\ts\tg\t0\t0\t0\n", "row count limit");
+
+    std::string sized = "V\t1\t0\n";
+    for (std::size_t i = 0; sized.size() < pnltrace::max_input_bytes; ++i) {
+        const auto remaining = pnltrace::max_input_bytes - sized.size();
+        const auto size = std::min(pnltrace::max_record_bytes + 1, remaining);
+        const auto prefix = "P\tI" + std::to_string(i) + "\ts\tg\t";
+        sized += prefix + std::string(size - prefix.size() - 5, '0') + "\t0\t0\n";
+    }
+    require(sized.size() == pnltrace::max_input_bytes, "incorrect byte-limit fixture");
+    has(run(sized), "\"explained_pnl\":0");
+    // One extra leading zero keeps the file valid except for its total byte count.
+    sized.insert(sized.size() - 5, "0");
+    rejects(sized, "input byte limit");
+    const auto zeros = std::string(4000, '0');
+    require(run("V\t1\t+" + zeros + "9223372036854775807") == run("V\t1\t9223372036854775807"), "leading zeros rejected");
+    rejects("V\t1\t" + std::string(4000, '9'), "out-of-range integer");
+}
+
 void economics() {
     // A short position covered in full, a new long, and a fee rebate.
     const auto result = run("V\t1\t109\nP\tSHORT\ts\ta\t-5\t100\t90\nP\tLONG\ts\ta\t0\t0\t110\n"
@@ -312,7 +364,7 @@ void independent_details() {
 
 int main() {
     try {
-        golden(); economics(); malformed(); boundaries(); input_edges(); intermediate_overflows();
+        golden(); bidirectional_json(); parsing_limits(); economics(); malformed(); boundaries(); input_edges(); intermediate_overflows();
         permutation_and_conservation(); independent_details();
         std::cout << checks << " checks passed\n";
         return 0;

@@ -12,6 +12,14 @@ defmodule Pnltrace.ResultTest do
     assert Result.validate!(JSON.encode(value), @input) == value
   end
 
+  test "accepts legacy raw bidirectional controls produced by the original executable" do
+    identity = "ACME\u202Eשלום"
+    input = String.replace(@input, "ACME", identity)
+    saved = result() |> JSON.encode() |> String.replace("ACME", identity)
+    assert String.contains?(saved, "\u202E")
+    assert hd(Result.validate!(saved, input)["positions"])["instrument"] == identity
+  end
+
   test "requires the supported calculation version as a JSON string" do
     for version <- [nil, 1, true, "", "01", "2", [], %{}] do
       assert_raise ArgumentError, fn ->

@@ -41,9 +41,15 @@ mix escript.build
 
 Capture prints a 64-character snapshot ID. On Windows, select the generated `pnltrace-kernel.exe` path (multi-configuration generators can put it under `build/Release/`) and invoke the CLI with `escript pnltrace ...`.
 
+The Windows bridge compiles in memory using per-run private scratch under the account's protected `LOCALAPPDATA`, independent of inherited `TEMP`/`TMP` and the snapshot store. It validates the compiler directory's owner, ACL and ancestry before compilation and cleans scratch on exit. A redirected `LOCALAPPDATA` with replaceable ancestry is rejected. This includes some packaged application sandboxes; use the account's ordinary protected local application directory when invoking the CLI there.
+
 Windows paths support CJK and accented names. Some Erlang/OTP releases, including OTP 27, [truncate supplementary Unicode characters during filename conversion](https://github.com/erlang/otp/blob/OTP-27.3/erts/emulator/beam/erl_unicode.c), so names containing characters such as 😀 can resolve to a different file. PnLTrace checks the runtime's conversion and rejects affected input, executable, snapshot-store and temporary-directory paths before accessing them. On affected runtimes, use names without supplementary characters. The C++ kernel invoked directly supports native Windows Unicode paths, including those characters.
 
 Capture and replay allow 30 seconds for the kernel calculation by default. For a larger ledger, pass `--timeout-ms 120000` to allow two minutes.
+
+On Unix, `mix compile` builds a small POSIX supervisor with CMake and the C++17 compiler and embeds it in the application and escript. Build the escript on the OS and architecture where it will run; the installed CLI does not require CMake or a compiler. Each invocation briefly materializes the embedded helper in a private directory, then unlinks it before starting the kernel. The default executable temporary root is `/tmp` (`/private/tmp` on macOS). To use another executable filesystem, set `PNLTRACE_SUPERVISOR_TMPDIR`. Every directory in that path must be owned by the caller or root, must not be a symlink, and must disallow group/other writes unless sticky. An unsafe root is rejected before kernel launch. This setting is independent of `TMPDIR` and snapshot storage.
+
+The Unix supervisor waits for the direct kernel's exit status and stdout EOF. Wrappers may exit before their workers finish writing; the deadline and byte budget still apply. Before returning, it terminates any remaining processes in the owned process group, including workers that closed stdout. EOF from a cancelled caller also stops that group.
 
 Kernel stdout is limited to 16 MiB (16,777,216 bytes) by default. Pass `--max-output-bytes N` to configure a positive byte budget up to 2,147,483,647. Output exactly at the limit succeeds unchanged; exceeding it terminates the kernel process tree and reports the limit. Capture and replay remove their temporary stages after a limit error. Windows transports stdout and timeout status through inherited pipes without output or timeout files in the shared store. The Elixir `capture!`, `replay!`, and `Pnltrace.Kernel.run!` functions accept the byte budget as an optional argument after the timeout.
 
@@ -69,6 +75,8 @@ All amounts are signed 64-bit integer cents; quantities are integer shares. Opti
 
 Opening and closing marks are carried by `P` records; fill reference prices and costs are carried by `T` records. This single ledger is the ingest surface: convert upstream exports into this explicit format before capture. All marks and prices must use the same currency/unit convention. Currency conversion, corporate actions, fractional shares and automatic market-data retrieval are outside version 1.
 
+Both the CLI and standalone kernel enforce a 1,048,576-byte input limit (including terminators), a 4,096-byte record limit (excluding LF or CRLF), at most 10,000 data rows after the header, and at most 256 UTF-8 bytes per identifier. Capture reads fixed-size chunks, validates the header before subsequent records, and rejects extra fields without splitting the rest of the row. Signs and leading zeros remain accepted within these limits; signed 64-bit magnitude is checked before arbitrary-precision conversion. Canonical input must also fit the input-byte limit: if adding the final LF grows a near-limit ledger beyond it, capture rejects it. The standalone kernel does not add an input terminator.
+
 ## Explanation
 
 For each position and fill:
@@ -82,6 +90,8 @@ For each position and fill:
 For the whole ledger, total explained P&L is the sum of position explained P&L, and residual = recorded P&L − total explained P&L. Recorded P&L and residual are top-level values.
 
 The output includes `calculation_version`, `recorded_pnl`, `explained_pnl`, `residual`, `components`, and position, signal and fill detail arrays. The decomposition is an accounting identity under the supplied reference prices, not a causal estimate of a strategy's performance. A residual identifies an amount outside the supplied explanation and should be investigated, not silently allocated.
+
+The kernel emits JSON Unicode escapes for all characters with the Unicode [Bidi_Control property](https://www.unicode.org/Public/UCD/latest/ucd/PropList.txt). Decoding recovers the original identifier; ordinary right-to-left letters retain their UTF-8 spelling. Existing snapshots remain replayable with their original executable and saved bytes. Applications that decode identifiers for display must handle bidirectional formatting in their own display layer.
 
 The sample holds 10 shares from 10000 to 10100 cents and buys 5 shares at 10004 against a 10000 reference, with a 20-cent fee. It explains 1000 cents of position P&L, 500 cents of signal P&L and −40 cents of net execution P&L. Recorded and explained P&L are both 1460 cents, so residual is zero.
 
