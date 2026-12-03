@@ -61,6 +61,17 @@ defmodule Pnltrace.Staging do
     stage = Path.join(parent, prefix <> random_name())
     File.mkdir!(stage)
 
+    # Creation follows the caller's umask/default ACL. Validate the resulting
+    # stage before either financial writes or recursive cleanup can use it.
+    try do
+      ensure_unix_directory!(stage, uid)
+    rescue
+      error ->
+        # An unsafe stage is not ours to traverse. Remove it only if still empty.
+        File.rmdir(stage)
+        reraise error, __STACKTRACE__
+    end
+
     try do
       if private?, do: File.chmod!(stage, 0o700)
       callback.(stage)

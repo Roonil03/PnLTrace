@@ -79,6 +79,69 @@ defmodule Pnltrace.StagingTest do
   end
 
   @tag skip: not match?({:win32, _}, :os.type())
+  test "Windows capture excludes file-only inherited mutation grants", %{directory: directory} do
+    powershell!(
+      """
+      $acl = [IO.Directory]::GetAccessControl($env:PNLTRACE_TEST_DIRECTORY)
+      $sid = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+      $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, 'Modify', 'ObjectInherit', 'InheritOnly', 'Allow')
+      $acl.AddAccessRule($rule)
+      [IO.Directory]::SetAccessControl($env:PNLTRACE_TEST_DIRECTORY, $acl)
+      """,
+      directory
+    )
+
+    Staging.with_directory!(directory, ".capture-", false, fn stage ->
+      Enum.each(["input.tsv", "result.json", "metadata.json"], fn name ->
+        File.write!(Path.join(stage, name), "fixture", [:exclusive])
+      end)
+
+      assert_private_windows_paths!(stage, ["input.tsv", "result.json", "metadata.json"])
+    end)
+
+    assert File.ls!(directory) == []
+  end
+
+  @tag skip: match?({:win32, _}, :os.type())
+  test "rejects writable creation permissions under a safe capture store", %{directory: directory} do
+    File.chmod!(directory, 0o755)
+
+    script = """
+    try do
+      Pnltrace.Staging.with_directory!(System.fetch_env!("PNLTRACE_TEST_DIRECTORY"), ".capture-", false, fn _ ->
+        raise "unsafe callback reached"
+      end)
+      raise "unsafe stage accepted"
+    rescue
+      error in ArgumentError ->
+        unless String.contains?(Exception.message(error), "unsafe staging directory"), do: reraise(error, __STACKTRACE__)
+        IO.puts("unsafe stage rejected before callback")
+    end
+    """
+
+    {output, status} =
+      System.cmd(
+        System.find_executable("sh"),
+        [
+          "-c",
+          "umask 000; exec \"$@\"",
+          "pnltrace-umask",
+          System.find_executable("mix"),
+          "run",
+          "--no-compile",
+          "-e",
+          script
+        ],
+        env: [{"MIX_ENV", "test"}, {"PNLTRACE_TEST_DIRECTORY", directory}],
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, output
+    assert output =~ "unsafe stage rejected before callback"
+    assert File.ls!(directory) == []
+  end
+
+  @tag skip: not match?({:win32, _}, :os.type())
   test "Windows replay uses a protected root despite shared TEMP and restricts both files", %{
     directory: directory
   } do
@@ -110,22 +173,7 @@ defmodule Pnltrace.StagingTest do
         File.write!(Path.join(stage, "input.tsv"), "verified bytes", [:exclusive])
         File.write!(Path.join(stage, ".kernel-stdout-test"), "calculation output", [:exclusive])
 
-        powershell!(
-          """
-          $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-          $paths = @($env:PNLTRACE_TEST_DIRECTORY, (Join-Path $env:PNLTRACE_TEST_DIRECTORY 'input.tsv'), (Join-Path $env:PNLTRACE_TEST_DIRECTORY '.kernel-stdout-test'))
-          foreach ($path in $paths) {
-            $acl = if ([IO.Directory]::Exists($path)) { [IO.Directory]::GetAccessControl($path) } else { [IO.File]::GetAccessControl($path) }
-            if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $user) { throw 'unexpected owner' }
-            $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
-            foreach ($rule in $rules) {
-              if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -ne $user) { throw 'unexpected allow ACE' }
-            }
-          }
-          if (![IO.Directory]::GetAccessControl($env:PNLTRACE_TEST_DIRECTORY).AreAccessRulesProtected) { throw 'inherited stage DACL' }
-          """,
-          stage
-        )
+        assert_private_windows_paths!(stage, ["input.tsv", ".kernel-stdout-test"])
       end)
 
       assert File.ls!(private) == []
@@ -171,6 +219,31 @@ defmodule Pnltrace.StagingTest do
         {key, value} -> System.put_env(key, value)
       end)
     end
+  end
+
+  defp assert_private_windows_paths!(stage, names) do
+    # Elevated Windows tokens can assign the Administrators group as the owner
+    # of new files. The protected directory owner and all allow ACEs stay ours.
+    powershell!(
+      """
+      $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+      $directory = $env:PNLTRACE_TEST_DIRECTORY
+      $stageAcl = [IO.Directory]::GetAccessControl($directory)
+      if ($stageAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $user) { throw 'unexpected stage owner' }
+      if (!$stageAcl.AreAccessRulesProtected) { throw 'inherited stage DACL' }
+      $paths = @($directory) + @(#{Enum.map_join(names, ", ", &"(Join-Path $directory '#{&1}')")})
+      foreach ($path in $paths) {
+        $acl = if ([IO.Directory]::Exists($path)) { [IO.Directory]::GetAccessControl($path) } else { [IO.File]::GetAccessControl($path) }
+        $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if ($owner -ne $user -and $owner -ne 'S-1-5-32-544') { throw 'unexpected file owner' }
+        $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        foreach ($rule in $rules) {
+          if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -ne $user) { throw 'unexpected allow ACE' }
+        }
+      }
+      """,
+      stage
+    )
   end
 
   defp powershell!(script, directory) do

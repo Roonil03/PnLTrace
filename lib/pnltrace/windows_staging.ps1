@@ -99,10 +99,9 @@ public sealed class PnltraceStage : IDisposable {
         ValidateChain(paths);
         string stage = Path.Combine(parent, name);
         if (Directory.Exists(stage) || File.Exists(stage)) throw new IOException("stage already exists");
-        // DirectoryInfo.Create passes SECURITY_ATTRIBUTES to CreateDirectory: a
-        // protected DACL is present from birth, before any ledger/output exists.
-        if (privateStage) new DirectoryInfo(stage).Create(PrivateSecurity());
-        else Directory.CreateDirectory(stage);
+        // All stages need a protected DACL from birth. Inherit-only file ACEs
+        // on an otherwise safe parent must never reach captured financial files.
+        new DirectoryInfo(stage).Create(PrivateSecurity());
         createdStage = stage;
         Check(stage, true);
         // The protected parent prevents stage replacement. Do not pin stage itself:
