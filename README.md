@@ -16,13 +16,13 @@ docker run --rm --platform linux/amd64 ghcr.io/roonil03/pnltrace:0.1.0 --help
 Capture the bundled sample into a persistent Docker volume:
 
 ```sh
-docker run --rm --platform linux/amd64 -v pnltrace-snapshots:/snapshots ghcr.io/roonil03/pnltrace:0.1.0 capture --input /app/examples/trades.tsv --kernel /app/build/pnltrace-kernel --store /snapshots
+docker run --rm --platform linux/amd64 -v pnltrace-snapshots-0.1.0:/snapshots ghcr.io/roonil03/pnltrace:0.1.0 capture --input /app/examples/trades.tsv --kernel /app/build/pnltrace-kernel --store /snapshots
 ```
 
 The command prints a 64-character snapshot ID. Replace `SNAPSHOT_ID` below with that value and replay with the same image, so the kernel checksum matches:
 
 ```sh
-docker run --rm --platform linux/amd64 -v pnltrace-snapshots:/snapshots ghcr.io/roonil03/pnltrace:0.1.0 replay SNAPSHOT_ID --kernel /app/build/pnltrace-kernel --store /snapshots
+docker run --rm --platform linux/amd64 -v pnltrace-snapshots-0.1.0:/snapshots ghcr.io/roonil03/pnltrace:0.1.0 replay SNAPSHOT_ID --kernel /app/build/pnltrace-kernel --store /snapshots
 ```
 
 Replay prints JSON with `recorded_pnl: 1460`, `explained_pnl: 1460` and `residual: 0` (amounts are cents). The named volume persists after the container exits; keep it and the exact image for future replay.
@@ -30,10 +30,12 @@ Replay prints JSON with `recorded_pnl: 1460`, `explained_pnl: 1460` and `residua
 For your own ledger, mount its directory read-only. From that directory, the following works in a POSIX shell or PowerShell (replace `trades.tsv` with your file name):
 
 ```sh
-docker run --rm --platform linux/amd64 --mount "type=bind,source=${PWD},target=/input,readonly" -v pnltrace-snapshots:/snapshots ghcr.io/roonil03/pnltrace:0.1.0 capture --input /input/trades.tsv --kernel /app/build/pnltrace-kernel --store /snapshots
+docker run --rm --platform linux/amd64 --mount "type=bind,source=${PWD},target=/input,readonly" -v pnltrace-snapshots-0.1.0:/snapshots ghcr.io/roonil03/pnltrace:0.1.0 capture --input /input/trades.tsv --kernel /app/build/pnltrace-kernel --store /snapshots
 ```
 
 The image runs as UID/GID `10001:10001`. A fresh named volume is initialized with the required ownership. If you use a bind mount for snapshots instead, its directory must be writable by that user and protected from other users' writes, as described under [Snapshot format and audit boundary](#snapshot-format-and-audit-boundary).
+
+When upgrading from the earlier root-running image, preserve the existing `pnltrace-snapshots` volume and the exact original image (image ID or immutable digest) for replay. Existing volumes retain their ownership; replacing the image does not make a populated root-owned store writable by UID `10001`. Use a new, unused named volume for new captures, as the version-specific `pnltrace-snapshots-0.1.0` examples above do. If that volume already exists with root-owned data, choose another unused name consistently in all commands. Replay older snapshots by substituting their preserved original image and original volume into the replay command; leave that store and its permissions unchanged.
 
 To build locally from the repository root:
 
