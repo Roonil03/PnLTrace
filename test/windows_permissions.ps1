@@ -29,11 +29,15 @@ function Start-Identity($credential, $script, $label) {
     $executable = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     $arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $scriptPath + '"'
     if ($executable.Length + $arguments.Length + 4 -ge 1024) { throw 'Secondary-logon command is too long.' }
-    return Start-Process -FilePath $executable -Credential $credential -WindowStyle Hidden -PassThru -WorkingDirectory $public -ArgumentList $arguments -RedirectStandardOutput (Join-Path $logs "$label.stdout") -RedirectStandardError (Join-Path $logs "$label.stderr")
+    $process = Start-Process -FilePath $executable -Credential $credential -WindowStyle Hidden -PassThru -WorkingDirectory $public -ArgumentList $arguments -RedirectStandardOutput (Join-Path $logs "$label.stdout") -RedirectStandardError (Join-Path $logs "$label.stderr")
+    # Windows PowerShell otherwise loses ExitCode for credentialed/redirected
+    # processes when their handle was not cached before they exited.
+    $null = $process.Handle
+    return $process
 }
 function Wait-Identity($process, $label, $milliseconds) {
     if (!$process.WaitForExit($milliseconds)) { throw "$label exceeded its acceptance deadline." }
-    $process.Refresh()
+    if ($null -eq $process.ExitCode) { throw "$label exit status was unavailable." }
     if ($process.ExitCode -ne 0) {
         Get-Content -LiteralPath (Join-Path $logs "$label.stdout"), (Join-Path $logs "$label.stderr") | Write-Host
         throw "$label failed with exit code $($process.ExitCode)."
@@ -183,6 +187,7 @@ foreach ($name in @('input.tsv', 'result.json')) {
                 if (!$process.WaitForExit(10000)) { throw 'Worker did not exit after termination.' }
             }
         } catch { $cleanupFailures += 'process cleanup failed' }
+        finally { $process.Dispose() }
     }
     foreach ($account in $accounts) {
         try { Remove-LocalUser -SID $account.SID } catch { $cleanupFailures += 'temporary account cleanup failed' }
@@ -190,10 +195,20 @@ foreach ($name in @('input.tsv', 'result.json')) {
     foreach ($password in $passwords) { $password.Dispose() }
     try {
         $resolvedFixture = [IO.Path]::GetFullPath($fixture)
-        $expectedPrefix = [IO.Path]::GetPathRoot($env:SystemRoot) + 'pnltrace-permissions-'
-        if (!$resolvedFixture.StartsWith($expectedPrefix, [StringComparison]::OrdinalIgnoreCase)) { throw 'Unsafe cleanup target.' }
-        if (Test-Path -LiteralPath $resolvedFixture) { Remove-Item -LiteralPath $resolvedFixture -Recurse -Force }
-    } catch { $cleanupFailures += 'isolated fixture cleanup failed' }
+        $expectedParent = [IO.Path]::GetPathRoot($env:SystemRoot)
+        if ([IO.Path]::GetDirectoryName($resolvedFixture) -ne $expectedParent -or
+            [IO.Path]::GetFileName($resolvedFixture) -notmatch '^pnltrace-permissions-[0-9a-f]{32}$') { throw 'Unsafe cleanup target.' }
+        if (Test-Path -LiteralPath $resolvedFixture) {
+            # Product stages/snapshots intentionally exclude this administrator
+            # from their DACLs. After both workers stop, reclaim only the exact
+            # disposable fixture; no existing host directory is changed.
+            & "$env:SystemRoot\System32\takeown.exe" /F $resolvedFixture /R /A /D Y | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Fixture ownership cleanup failed.' }
+            & "$env:SystemRoot\System32\icacls.exe" $resolvedFixture /grant '*S-1-5-32-544:(OI)(CI)F' /T /Q | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Fixture ACL cleanup failed.' }
+            Remove-Item -LiteralPath $resolvedFixture -Recurse -Force
+        }
+    } catch { $cleanupFailures += ('isolated fixture cleanup failed: ' + $_.Exception.Message) }
 }
 if ($cleanupFailures.Count) {
     if ($failure) { Write-Host $failure }
