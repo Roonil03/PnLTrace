@@ -6,21 +6,25 @@ defmodule Pnltrace.Kernel do
   @maximum_output_bytes 2_147_483_647
 
   if match?({:unix, _}, :os.type()) do
-    @external_resource Path.join([
-                         Mix.Project.build_path(),
-                         "pnltrace_native",
-                         "pnltrace-unix-supervisor"
-                       ])
-    @unix_helper File.read!(@external_resource)
+    @unix_helper_path Path.join([
+                        Mix.Project.build_path(),
+                        "pnltrace_native",
+                        "pnltrace-unix-supervisor"
+                      ])
+    @external_resource @unix_helper_path
+    @unix_helper File.read!(@unix_helper_path)
   else
     @unix_helper nil
   end
 
-  @external_resource Path.join(__DIR__, "windows_kernel.ps1")
-  @windows_script File.read!(@external_resource)
-  @windows_command @windows_script
-                   |> :unicode.characters_to_binary(:utf8, {:utf16, :little})
-                   |> Base.encode64()
+  @windows_script_path Path.join(__DIR__, "windows_kernel.ps1")
+  @windows_compiler_path Path.join(__DIR__, "windows_compiler.ps1")
+  @external_resource @windows_script_path
+  @external_resource @windows_compiler_path
+  @windows_command Pnltrace.WindowsScript.command(
+                     File.read!(@windows_compiler_path) <>
+                       "\n" <> File.read!(@windows_script_path)
+                   )
 
   def default_timeout, do: @default_timeout
   def default_max_output_bytes, do: @default_max_output_bytes

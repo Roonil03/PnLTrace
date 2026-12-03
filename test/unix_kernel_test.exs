@@ -7,7 +7,7 @@ defmodule Pnltrace.UnixKernelTest do
   setup do
     directory =
       Path.join(
-        System.tmp_dir!(),
+        Paths.unix_supervisor_root!(),
         "pnltrace-unix-test-" <> Base.encode16(:crypto.strong_rand_bytes(8))
       )
 

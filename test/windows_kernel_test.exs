@@ -16,6 +16,32 @@ defmodule Pnltrace.WindowsKernelTest do
     %{directory: directory, input: Path.join(directory, "input & (literal).tsv")}
   end
 
+  test "compiler scratch and captured output stay outside inherited shared TEMP", context do
+    shared = Path.join(context.directory, "shared temp")
+    File.mkdir!(shared)
+    previous = Map.new(["TEMP", "TMP"], &{&1, System.get_env(&1)})
+    System.put_env(%{"TEMP" => shared, "TMP" => shared})
+
+    try do
+      File.write!(context.input, "output")
+
+      assert Kernel.run!(context.kernel, context.input, 5_000) ==
+               :binary.copy(<<0, 255, 65, 10>>, 65_536)
+
+      assert File.ls!(shared) == []
+
+      assert_raise ArgumentError, "kernel stdout exceeded 32 bytes", fn ->
+        Kernel.run!(context.kernel, context.input, 5_000, 32)
+      end
+
+      assert File.ls!(shared) == []
+    after
+      for {name, value} <- previous do
+        if value, do: System.put_env(name, value), else: System.delete_env(name)
+      end
+    end
+  end
+
   test "kills an orphan that retains inherited stdout after its parent exits", context do
     File.write!(context.input, "orphan")
     started = System.monotonic_time(:millisecond)
@@ -99,8 +125,14 @@ defmodule Pnltrace.WindowsKernelTest do
   end
 
   defp bridge_port(kernel, input) do
-    script = File.read!(Path.expand("../lib/pnltrace/windows_kernel.ps1", __DIR__))
-    encoded = script |> :unicode.characters_to_binary(:utf8, {:utf16, :little}) |> Base.encode64()
+    source = Path.expand("../lib/pnltrace", __DIR__)
+
+    script =
+      File.read!(Path.join(source, "windows_compiler.ps1")) <>
+        "\n" <>
+        File.read!(Path.join(source, "windows_kernel.ps1"))
+
+    encoded = Pnltrace.WindowsScript.command(script)
 
     Port.open({:spawn_executable, String.to_charlist(powershell_path())}, [
       :binary,

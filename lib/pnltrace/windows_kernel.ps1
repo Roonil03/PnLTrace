@@ -1,8 +1,10 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $status = 1
+$compiler = $null
 try {
-  Add-Type -TypeDefinition @'
+  $compiler = Initialize-PnltraceCompiler
+  Add-Type -CompilerParameters $compiler.Parameters -TypeDefinition @'
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -187,5 +189,7 @@ public static class PnltraceKernelBridge {
     [int]$env:PNLTRACE_KERNEL_MAX_OUTPUT_BYTES)
 } catch {
   [Console]::Error.WriteLine('pnltrace kernel transport: ' + $_.Exception.Message)
+} finally {
+  Close-PnltraceCompiler $compiler
 }
 exit $status
