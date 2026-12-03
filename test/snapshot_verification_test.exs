@@ -58,15 +58,40 @@ defmodule Pnltrace.SnapshotVerificationTest do
 
   test "bounds an enlarged ledger before parsing", %{directory: directory} do
     snapshot = snapshot!(directory)
+    maximum = Pnltrace.Canonical.max_input_bytes()
 
     File.open!(Path.join(snapshot.path, "input.tsv"), [:write, :binary], fn file ->
-      :file.position(file, 1_048_576)
+      :file.position(file, maximum)
       IO.binwrite(file, "x")
     end)
 
-    assert_raise ArgumentError, "snapshot input.tsv exceeds 1048576 bytes", fn ->
+    assert_raise ArgumentError, "snapshot input.tsv exceeds #{maximum} bytes", fn ->
       replay!(snapshot)
     end
+  end
+
+  @tag :integration
+  test "duplicate capture verifies the archived result with the caller's output budget", %{
+    directory: directory
+  } do
+    kernel = System.get_env("PNLTRACE_KERNEL") || raise "set PNLTRACE_KERNEL"
+    input = Path.expand("examples/trades.tsv")
+    store = Path.join(directory, "snapshots")
+    id = Pnltrace.capture!(input, kernel, store)
+    result_path = Path.join([store, id, "result.json"])
+    saved = File.read!(result_path)
+    maximum = byte_size(saved)
+
+    assert Pnltrace.capture!(input, kernel, store, 5_000, maximum) == id
+    assert Pnltrace.replay!(id, kernel, store, 5_000, maximum) == saved
+    File.write!(result_path, saved <> " ")
+
+    assert_raise ArgumentError, "snapshot result.json exceeds #{maximum} bytes", fn ->
+      Pnltrace.capture!(input, kernel, store, 5_000, maximum)
+    end
+
+    assert File.read!(result_path) == saved <> " "
+    assert File.ls!(store) == [id]
   end
 
   defp replay!(snapshot, maximum \\ Pnltrace.Kernel.default_max_output_bytes()),

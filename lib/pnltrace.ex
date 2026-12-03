@@ -3,7 +3,6 @@ defmodule Pnltrace do
   alias Pnltrace.{Canonical, JSON, Paths, Result, VerifiedFile}
   @metadata_version 1
   @max_metadata_bytes 16_384
-  @max_input_bytes 1_048_576
 
   def capture!(
         input,
@@ -124,7 +123,7 @@ defmodule Pnltrace do
     input =
       VerifiedFile.read!(
         Path.join(directory, "input.tsv"),
-        @max_input_bytes,
+        Canonical.max_input_bytes(),
         metadata["input_sha256"]
       )
 
