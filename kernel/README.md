@@ -1,5 +1,7 @@
 # Deterministic daily equity attribution kernel
 
+Input is bounded to 1,048,576 bytes including terminators, 4,096 bytes per record excluding LF/CRLF, 10,000 data rows after the header, and 256 UTF-8 bytes per identifier. Records are read incrementally; excess fields are rejected before their strings are allocated. These limits match the CLI; see the root README for canonicalization at the byte limit.
+
 Build with a C++17 compiler and CMake 3.16 or later:
 
 ```sh
