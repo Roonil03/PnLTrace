@@ -13,7 +13,7 @@ defmodule Pnltrace do
     input = Paths.expand!(input)
     kernel = Paths.expand!(kernel)
     store = Paths.expand!(store)
-    canonical = input |> File.read!() |> Canonical.normalize!()
+    canonical = Canonical.normalize_file!(input)
     kernel_hash = file_hash!(kernel)
     File.mkdir_p!(store)
     stage = temporary_directory!(store, ".capture-")
@@ -23,7 +23,7 @@ defmodule Pnltrace do
       File.write!(input_path, canonical, [:exclusive])
       result = Pnltrace.Kernel.run!(kernel, input_path, timeout_ms, max_output_bytes)
 
-      unless File.read!(input_path) == canonical,
+      unless Canonical.read!(input_path) == canonical,
         do: raise(ArgumentError, "input changed during calculation")
 
       if file_hash!(kernel) != kernel_hash,
@@ -77,7 +77,7 @@ defmodule Pnltrace do
       result = Pnltrace.Kernel.run!(kernel, input_path, timeout_ms, max_output_bytes)
       Result.validate!(result, input)
 
-      unless File.read!(input_path) == input,
+      unless Canonical.read!(input_path) == input,
         do: raise(ArgumentError, "input changed during replay")
 
       if file_hash!(kernel) != metadata["kernel_sha256"],

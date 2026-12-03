@@ -4,6 +4,58 @@ defmodule Pnltrace.CanonicalTest do
   @position "P\tACME\tstrategy\tsignal\t00010\t10000\t10100\n"
   @trade "T\tACME\tstrategy\tsignal\tfill_1\t5\t10004\t10000\t0\n"
 
+  test "checks the header before subsequent rows and bounds each field split" do
+    assert_raise ArgumentError, ~r/header/, fn ->
+      Canonical.normalize!("V\t2\t0\n" <> String.duplicate("x", 4097))
+    end
+
+    for row <- ["P\t" <> String.duplicate("\t", 100), "T\t" <> String.duplicate("\t", 100)] do
+      assert_raise ArgumentError, ~r/field count/, fn ->
+        Canonical.normalize!("V\t1\t0\n" <> row)
+      end
+    end
+  end
+
+  test "bounds record bytes, identifier bytes and data rows inclusively" do
+    header = "V\t1\t" <> String.duplicate("0", Canonical.max_record_bytes() - 4)
+    assert Canonical.normalize!(header) == "V\t1\t0\n"
+    assert Canonical.normalize!(header <> "\r\n") == "V\t1\t0\n"
+    assert_raise ArgumentError, ~r/record byte/, fn -> Canonical.normalize!(header <> "0") end
+
+    id = String.duplicate("é", div(Canonical.max_identifier_bytes(), 2))
+    assert Canonical.normalize!("V\t1\t0\nP\t#{id}\ts\tg\t0\t0\t0\n")
+
+    assert_raise ArgumentError, ~r/identifier byte/, fn ->
+      Canonical.normalize!("V\t1\t0\nP\t#{id}x\ts\tg\t0\t0\t0\n")
+    end
+
+    ledger =
+      "V\t1\t0\n" <>
+        Enum.map_join(1..Canonical.max_rows(), fn i -> "P\tI#{i}\ts\tg\t0\t0\t0\n" end)
+
+    assert length(Canonical.parse!(ledger).positions) == Canonical.max_rows()
+
+    assert_raise ArgumentError, ~r/row count/, fn ->
+      Canonical.normalize!(ledger <> "P\textra\ts\tg\t0\t0\t0\n")
+    end
+  end
+
+  test "rejects decimal magnitude before conversion and preserves bounded leading zeros" do
+    zeros = String.duplicate("0", 4000)
+
+    for {token, expected} <- [
+          {"+" <> zeros <> "9223372036854775807", "9223372036854775807"},
+          {"-" <> zeros <> "9223372036854775808", "-9223372036854775808"},
+          {"-" <> zeros, "0"}
+        ] do
+      assert Canonical.normalize!("V\t1\t" <> token) == "V\t1\t" <> expected <> "\n"
+    end
+
+    assert_raise ArgumentError, ~r/signed 64-bit/, fn ->
+      Canonical.normalize!("V\t1\t" <> String.duplicate("9", 4000))
+    end
+  end
+
   test "normalizes CRLF, numeric spelling and record order reproducibly" do
     input = "V\t1\t+001480\n" <> @trade <> @position
     expected = "V\t1\t1480\nP\tACME\tstrategy\tsignal\t10\t10000\t10100\n" <> @trade

@@ -1,47 +1,69 @@
 defmodule Pnltrace.Canonical do
   @moduledoc "Validates and normalizes the version 1 integer TSV interchange format."
-  @min -9_223_372_036_854_775_808
-  @max 9_223_372_036_854_775_807
+  @max_input_bytes 1_048_576
+  @max_record_bytes 4096
+  @max_rows 10_000
+  @max_identifier_bytes 256
 
-  def parse!(text) do
-    unless is_binary(text) and String.valid?(text),
-      do: raise(ArgumentError, "input must be valid UTF-8")
+  def max_input_bytes, do: @max_input_bytes
+  def max_record_bytes, do: @max_record_bytes
+  def max_rows, do: @max_rows
+  def max_identifier_bytes, do: @max_identifier_bytes
 
-    # Remove one optional record terminator; additional newlines are empty rows.
-    lines =
-      text |> String.replace("\r\n", "\n") |> String.replace(~r/\n\z/, "") |> String.split("\n")
+  # Fixed-size reads avoid allocating an unbounded line before validating it.
+  def normalize_file!(path) do
+    File.open!(path, [:read, :binary], fn device ->
+      Stream.repeatedly(fn -> IO.binread(device, 4096) end)
+      |> Stream.take_while(&(&1 != :eof))
+      |> parse_chunks!()
+      |> render!()
+    end)
+  end
 
-    [header | rows] = Enum.map(lines, &String.split(&1, "\t"))
+  # Bound rereads of staged inputs, which may have changed on disk.
+  def read!(path) do
+    File.open!(path, [:read, :binary], fn device ->
+      case IO.binread(device, @max_input_bytes + 1) do
+        :eof ->
+          ""
 
-    recorded =
-      case header do
-        ["V", "1", value] -> integer!(value)
-        _ -> raise ArgumentError, "expected V<TAB>1<TAB>recorded_pnl header"
+        {:error, reason} ->
+          raise File.Error, reason: reason, action: "read ledger", path: path
+
+        bytes ->
+          input_size!(byte_size(bytes))
+          bytes
+      end
+    end)
+  end
+
+  def parse!(text) when is_binary(text), do: parse_chunks!([text])
+  def parse!(_), do: raise(ArgumentError, "input must be valid UTF-8")
+
+  defp parse_chunks!(chunks) do
+    {_, pending, count, recorded, positions, fills} =
+      Enum.reduce(chunks, {0, "", 0, nil, [], []}, fn
+        {:error, reason}, _ ->
+          raise File.Error, reason: reason, action: "read ledger"
+
+        chunk, {total, pending, count, recorded, positions, fills} ->
+          total = total + byte_size(chunk)
+          input_size!(total)
+
+          {pending, count, recorded, positions, fills} =
+            consume!(chunk, {pending, count, recorded, positions, fills})
+
+          {total, pending, count, recorded, positions, fills}
+      end)
+
+    {_, count, recorded, positions, fills} =
+      if pending == "" do
+        {pending, count, recorded, positions, fills}
+      else
+        record!(pending, {"", count, recorded, positions, fills})
       end
 
-    {positions, fills} =
-      Enum.reduce(rows, {[], []}, fn row, {positions, fills} ->
-        case row do
-          ["P", instrument, strategy, signal, quantity, opening, closing] ->
-            key = key!(instrument, strategy, signal)
-            position = {key, integer!(quantity), nonnegative!(opening), nonnegative!(closing)}
-            {[position | positions], fills}
-
-          ["T", instrument, strategy, signal, id, quantity, price, reference, fee] ->
-            key = key!(instrument, strategy, signal)
-            id = identifier!(id)
-            quantity = integer!(quantity)
-            if quantity == 0, do: raise(ArgumentError, "fill quantity must be nonzero")
-
-            fill =
-              {key, id, quantity, nonnegative!(price), nonnegative!(reference), integer!(fee)}
-
-            {positions, [fill | fills]}
-
-          _ ->
-            raise ArgumentError, "invalid position or trade row"
-        end
-      end)
+    if count == 0, do: raise(ArgumentError, "expected V<TAB>1<TAB>recorded_pnl header")
 
     unique!(Enum.map(positions, &elem(&1, 0)), "position key")
     unique!(Enum.map(fills, &elem(&1, 1)), "fill ID")
@@ -66,8 +88,10 @@ defmodule Pnltrace.Canonical do
   end
 
   def normalize!(text) do
-    %{recorded: recorded, positions: positions, fills: fills} = parse!(text)
+    text |> parse!() |> render!()
+  end
 
+  defp render!(%{recorded: recorded, positions: positions, fills: fills}) do
     output =
       [["V", "1", recorded]] ++
         Enum.map(positions, fn {{i, s, g}, q, o, c} -> ["P", i, s, g, q, o, c] end) ++
@@ -75,30 +99,126 @@ defmodule Pnltrace.Canonical do
           ["T", i, s, g, id, q, p, r, f]
         end)
 
-    Enum.map_join(output, "\n", &Enum.join(&1, "\t")) <> "\n"
+    canonical = Enum.map_join(output, "\n", &Enum.join(&1, "\t")) <> "\n"
+    input_size!(byte_size(canonical))
+    canonical
   end
 
   defp key!(i, s, g), do: {identifier!(i), identifier!(s), identifier!(g)}
 
+  defp input_size!(size) do
+    if size > @max_input_bytes, do: raise(ArgumentError, "input byte limit exceeded")
+  end
+
+  defp consume!(chunk, {pending, count, recorded, positions, fills}) do
+    case :binary.match(chunk, "\n") do
+      :nomatch ->
+        pending = pending <> chunk
+        # One extra byte may be the CR in a CRLF terminator.
+        if byte_size(pending) > @max_record_bytes and
+             not (byte_size(pending) == @max_record_bytes + 1 and String.ends_with?(pending, "\r")),
+           do: raise(ArgumentError, "record byte limit exceeded")
+
+        {pending, count, recorded, positions, fills}
+
+      {offset, 1} ->
+        <<part::binary-size(offset), "\n", rest::binary>> = chunk
+        line = pending <> part
+
+        line =
+          if String.ends_with?(line, "\r"),
+            do: binary_part(line, 0, byte_size(line) - 1),
+            else: line
+
+        state = record!(line, {"", count, recorded, positions, fills})
+        consume!(rest, state)
+    end
+  end
+
+  defp record!(line, {_, count, recorded, positions, fills}) do
+    if byte_size(line) > @max_record_bytes, do: raise(ArgumentError, "record byte limit exceeded")
+    if count > @max_rows, do: raise(ArgumentError, "row count limit exceeded")
+
+    allowed =
+      cond do
+        count == 0 -> 3
+        String.starts_with?(line, "P\t") -> 7
+        String.starts_with?(line, "T\t") -> 9
+        true -> 1
+      end
+
+    fields = String.split(line, "\t", parts: allowed + 1)
+    if length(fields) > allowed, do: raise(ArgumentError, "record field count exceeded")
+
+    {recorded, positions, fills} =
+      case {count, fields} do
+        {0, ["V", "1", value]} ->
+          {integer!(value), positions, fills}
+
+        {0, _} ->
+          raise ArgumentError, "expected V<TAB>1<TAB>recorded_pnl header"
+
+        {_, ["P", instrument, strategy, signal, quantity, opening, closing]} ->
+          key = key!(instrument, strategy, signal)
+          position = {key, integer!(quantity), nonnegative!(opening), nonnegative!(closing)}
+          {recorded, [position | positions], fills}
+
+        {_, ["T", instrument, strategy, signal, id, quantity, price, reference, fee]} ->
+          key = key!(instrument, strategy, signal)
+          id = identifier!(id)
+          quantity = integer!(quantity)
+          if quantity == 0, do: raise(ArgumentError, "fill quantity must be nonzero")
+          fill = {key, id, quantity, nonnegative!(price), nonnegative!(reference), integer!(fee)}
+          {recorded, positions, [fill | fills]}
+
+        _ ->
+          raise ArgumentError, "invalid position or trade row"
+      end
+
+    {"", count + 1, recorded, positions, fills}
+  end
+
   defp identifier!(value) do
-    unless value != "" and String.valid?(value) and
-             Enum.all?(String.to_charlist(value), &(&1 >= 0x20 and &1 not in 0x7F..0x9F)),
-           do: raise(ArgumentError, "IDs must be nonempty valid UTF-8 without control characters")
+    if byte_size(value) > @max_identifier_bytes,
+      do: raise(ArgumentError, "identifier byte limit exceeded")
+
+    unless value != "" and valid_identifier?(value),
+      do: raise(ArgumentError, "IDs must be nonempty valid UTF-8 without control characters")
 
     value
   end
 
+  defp valid_identifier?(""), do: true
+
+  defp valid_identifier?(<<code::utf8, rest::binary>>)
+       when code >= 0x20 and code not in 0x7F..0x9F,
+       do: valid_identifier?(rest)
+
+  defp valid_identifier?(_), do: false
+
   defp integer!(value) do
-    unless Regex.match?(~r/\A[+-]?[0-9]+\z/, value),
-      do: raise(ArgumentError, "expected an integer")
+    {negative, digits} =
+      case value do
+        <<"-", rest::binary>> -> {true, rest}
+        <<"+", rest::binary>> -> {false, rest}
+        _ -> {false, value}
+      end
 
-    number = String.to_integer(value)
+    unless Regex.match?(~r/\A[0-9]+\z/, digits), do: raise(ArgumentError, "expected an integer")
+    magnitude = trim_zeros(digits)
+    limit = if negative, do: "9223372036854775808", else: "9223372036854775807"
 
-    unless number >= @min and number <= @max,
+    if byte_size(magnitude) > 19 or (byte_size(magnitude) == 19 and magnitude > limit),
       do: raise(ArgumentError, "integer outside signed 64-bit range")
 
-    number
+    # Convert at most 19 significant digits, even with many leading zeros.
+    if magnitude == "",
+      do: 0,
+      else: String.to_integer(if negative, do: "-" <> magnitude, else: magnitude)
   end
+
+  defp trim_zeros(<<"0", rest::binary>>), do: trim_zeros(rest)
+  defp trim_zeros(value), do: value
 
   defp nonnegative!(value) do
     number = integer!(value)
