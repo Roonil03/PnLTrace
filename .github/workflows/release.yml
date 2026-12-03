@@ -11,6 +11,7 @@ permissions:
 # Serialize releases, including reruns, so an older build cannot race latest.
 concurrency:
   group: ghcr-release
+  queue: max
   cancel-in-progress: false
 
 jobs:
