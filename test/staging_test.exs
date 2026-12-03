@@ -142,19 +142,26 @@ defmodule Pnltrace.StagingTest do
   end
 
   @tag skip: not match?({:win32, _}, :os.type())
-  test "Windows replay uses a protected root despite shared TEMP and restricts both files", %{
+  test "Windows replay and compiler exclude writable shared TEMP and restrict both files", %{
     directory: directory
   } do
     shared = Path.join(directory, "shared-temp")
-    private = Path.join(directory, "private-local-data")
+    # Compiler bootstrap cannot trust a root below replaceable shared ancestors.
+    private =
+      Path.join(
+        System.fetch_env!("LOCALAPPDATA"),
+        "pnltrace-private-fixture-" <> Base.encode16(:crypto.strong_rand_bytes(8))
+      )
+
     File.mkdir!(shared)
     File.mkdir!(private)
+    on_exit(fn -> File.rm_rf!(private) end)
 
     powershell!(
       """
       $acl = [IO.Directory]::GetAccessControl($env:PNLTRACE_TEST_DIRECTORY)
       $sid = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
-      $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+      $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, 'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
       $acl.AddAccessRule($rule)
       [IO.Directory]::SetAccessControl($env:PNLTRACE_TEST_DIRECTORY, $acl)
       """,
@@ -170,8 +177,17 @@ defmodule Pnltrace.StagingTest do
       assert Staging.replay_root!() == Pnltrace.Paths.expand!(private)
 
       Staging.with_directory!(Staging.replay_root!(), "pnltrace-replay-", true, fn stage ->
+        assert Path.dirname(stage) == Pnltrace.Paths.expand!(private)
         File.write!(Path.join(stage, "input.tsv"), "verified bytes", [:exclusive])
         File.write!(Path.join(stage, ".kernel-stdout-test"), "calculation output", [:exclusive])
+        assert File.ls!(shared) == []
+
+        [compiler] =
+          File.ls!(private) |> Enum.filter(&String.starts_with?(&1, "pnltrace-compiler-"))
+
+        compiler = Path.join(private, compiler)
+        assert File.ls!(compiler) == []
+        assert_private_windows_paths!(compiler, [])
 
         assert_private_windows_paths!(stage, ["input.tsv", ".kernel-stdout-test"])
       end)

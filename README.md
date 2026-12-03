@@ -43,6 +43,8 @@ Capture prints a 64-character snapshot ID. On Windows, select the generated `pnl
 
 Windows paths support CJK and accented names. Some Erlang/OTP releases, including OTP 27, [truncate supplementary Unicode characters during filename conversion](https://github.com/erlang/otp/blob/OTP-27.3/erts/emulator/beam/erl_unicode.c), so names containing characters such as 😀 can resolve to a different file. PnLTrace checks the runtime's conversion and rejects affected input, executable, snapshot-store and temporary-directory paths before accessing them. On affected runtimes, use names without supplementary characters. The C++ kernel invoked directly supports native Windows Unicode paths, including those characters.
 
+Windows native staging helpers compile only in private scratch under an existing protected `LOCALAPPDATA`, independent of `TEMP` and `TMP`. Managed ownership, DACL and reparse checks establish safe ancestry before compilation; configurations allowing another ordinary account to replace ancestors or mutate that root fail closed. Compiler intermediates contain the fixed helper source, and cleanup completes before the staging call returns. No existing directory permissions are changed.
+
 Capture and replay allow 30 seconds for the kernel calculation by default. For a larger ledger, pass `--timeout-ms 120000` to allow two minutes.
 
 ```sh

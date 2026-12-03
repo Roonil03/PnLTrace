@@ -2,7 +2,11 @@ $ErrorActionPreference = 'Stop'
 # A lifetime guardian: no financial bytes are written until ACL validation and
 # no-delete handles protect every ancestor. No security settings are changed on
 # existing directories. A denied/unknown filesystem configuration fails closed.
-Add-Type -TypeDefinition @"
+$compiler = $null
+$guardian = $null
+try {
+$compiler = Initialize-PnltraceCompiler
+Add-Type -CompilerParameters $compiler.Parameters -TypeDefinition @"
 using System;
 using System.IO;
 using System.Collections.Generic;
@@ -115,7 +119,6 @@ public sealed class PnltraceStage : IDisposable {
 }
 "@
 $guardian = New-Object PnltraceStage
-try {
     $parent = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:PNLTRACE_STAGE_PARENT))
     $name = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:PNLTRACE_STAGE_NAME))
     $guardian.Prepare($parent.Replace('/', '\'), $name, $env:PNLTRACE_STAGE_PRIVATE -eq 'true')
@@ -123,9 +126,10 @@ try {
     [Console]::Out.Flush()
     [void][Console]::In.ReadLine()
 } catch {
-    try { $guardian.CleanupEmpty() } catch { }
+    if ($null -ne $guardian) { try { $guardian.CleanupEmpty() } catch { } }
     [Console]::Error.WriteLine('unsafe staging directory: ' + $_.Exception.Message)
     exit 1
 } finally {
-    $guardian.Dispose()
+    if ($null -ne $guardian) { $guardian.Dispose() }
+    Close-PnltraceCompiler $compiler
 }

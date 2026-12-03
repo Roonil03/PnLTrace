@@ -2,9 +2,11 @@ defmodule Pnltrace.Staging do
   @moduledoc false
   import Bitwise
 
-  @external_resource Path.join(__DIR__, "windows_staging.ps1")
-  @windows_command @external_resource
-                   |> File.read!()
+  @staging_script Path.join(__DIR__, "windows_staging.ps1")
+  @compiler_script Path.join(__DIR__, "windows_compiler.ps1")
+  @external_resource @staging_script
+  @external_resource @compiler_script
+  @windows_command (File.read!(@compiler_script) <> "\n" <> File.read!(@staging_script))
                    |> :unicode.characters_to_binary(:utf8, {:utf16, :little})
                    |> Base.encode64()
 
@@ -154,6 +156,10 @@ defmodule Pnltrace.Staging do
         # exceptional case leave data behind rather than risk unconfined cleanup.
         unless Port.info(port), do: unsafe!(stage)
         File.rm_rf!(stage)
+        # Let the guardian release handles and remove private compiler scratch
+        # before returning, instead of racing its process-exit cleanup.
+        Port.command(port, "\n")
+        await_closed!(port, System.monotonic_time(:millisecond) + 30_000)
       end
     after
       if Port.info(port), do: Port.close(port)
@@ -179,5 +185,17 @@ defmodule Pnltrace.Staging do
   end
 
   defp random_name, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+
+  defp await_closed!(port, deadline) do
+    receive do
+      {^port, {:data, _}} -> await_closed!(port, deadline)
+      {^port, {:exit_status, 0}} -> :ok
+      {^port, {:exit_status, _}} -> raise ArgumentError, "staging guardian cleanup failed"
+    after
+      max(0, deadline - System.monotonic_time(:millisecond)) ->
+        raise ArgumentError, "staging guardian cleanup timed out"
+    end
+  end
+
   defp unsafe!(path), do: raise(ArgumentError, "unsafe staging directory: #{path}")
 end
