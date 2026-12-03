@@ -17,6 +17,14 @@ function Set-FixtureAcl($path, $owner, $grants) {
     [IO.Directory]::SetAccessControl($path, $acl)
 }
 function Quote-Literal($value) { return "'" + $value.Replace("'", "''") + "'" }
+function Remove-FixtureEntry($path) {
+    $entry = Get-Item -LiteralPath $path -Force
+    if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Reparse point in fixture cleanup.' }
+    if ($entry.PSIsContainer) {
+        foreach ($child in Get-ChildItem -LiteralPath $path -Force) { Remove-FixtureEntry $child.FullName }
+    }
+    Remove-Item -LiteralPath $path -Force
+}
 function Start-Identity($credential, $script, $label) {
     $parseErrors = $null
     [void][Management.Automation.Language.Parser]::ParseInput($script, [ref]$null, [ref]$parseErrors)
@@ -199,14 +207,9 @@ foreach ($name in @('input.tsv', 'result.json')) {
         if ([IO.Path]::GetDirectoryName($resolvedFixture) -ne $expectedParent -or
             [IO.Path]::GetFileName($resolvedFixture) -notmatch '^pnltrace-permissions-[0-9a-f]{32}$') { throw 'Unsafe cleanup target.' }
         if (Test-Path -LiteralPath $resolvedFixture) {
-            # Product stages/snapshots intentionally exclude this administrator
-            # from their DACLs. After both workers stop, reclaim only the exact
-            # disposable fixture; no existing host directory is changed.
-            & "$env:SystemRoot\System32\takeown.exe" /F $resolvedFixture /R /A /D Y | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'Fixture ownership cleanup failed.' }
-            & "$env:SystemRoot\System32\icacls.exe" $resolvedFixture /grant '*S-1-5-32-544:(OI)(CI)F' /T /Q | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'Fixture ACL cleanup failed.' }
-            Remove-Item -LiteralPath $resolvedFixture -Recurse -Force
+            # The producer removes its own private snapshot first. The admin
+            # never changes ACLs or follows a reparse point to clean this tree.
+            Remove-FixtureEntry $resolvedFixture
         }
     } catch { $cleanupFailures += ('isolated fixture cleanup failed: ' + $_.Exception.Message) }
 }
