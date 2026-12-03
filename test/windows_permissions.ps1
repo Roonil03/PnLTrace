@@ -18,8 +18,18 @@ function Set-FixtureAcl($path, $owner, $grants) {
 }
 function Quote-Literal($value) { return "'" + $value.Replace("'", "''") + "'" }
 function Start-Identity($credential, $script, $label) {
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
-    return Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Credential $credential -WindowStyle Hidden -PassThru -WorkingDirectory $public -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded) -RedirectStandardOutput (Join-Path $logs "$label.stdout") -RedirectStandardError (Join-Path $logs "$label.stderr")
+    $parseErrors = $null
+    [void][Management.Automation.Language.Parser]::ParseInput($script, [ref]$null, [ref]$parseErrors)
+    if ($parseErrors.Count) { throw "Invalid generated $label script." }
+    # CreateProcessWithLogonW has a 1024-character command-line limit. The
+    # administrator-owned public directory grants both identities read/execute
+    # only; these fixed scripts contain paths/SIDs, never account credentials.
+    $scriptPath = Join-Path $public "$label.ps1"
+    [IO.File]::WriteAllText($scriptPath, $script, [Text.UTF8Encoding]::new($false))
+    $executable = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $scriptPath + '"'
+    if ($executable.Length + $arguments.Length + 4 -ge 1024) { throw 'Secondary-logon command is too long.' }
+    return Start-Process -FilePath $executable -Credential $credential -WindowStyle Hidden -PassThru -WorkingDirectory $public -ArgumentList $arguments -RedirectStandardOutput (Join-Path $logs "$label.stdout") -RedirectStandardError (Join-Path $logs "$label.stderr")
 }
 function Wait-Identity($process, $label, $milliseconds) {
     if (!$process.WaitForExit($milliseconds)) { throw "$label exceeded its acceptance deadline." }
@@ -158,8 +168,21 @@ foreach ($name in @('input.tsv', 'result.json')) {
         }
     }
 } finally {
+    # A failed observer should still let a live producer leave its callback and
+    # remove its protected stage/compiler scratch before bounded termination.
+    try {
+        $protocol = Join-Path $fixture 'protocol'
+        if (Test-Path -LiteralPath $protocol) {
+            [IO.File]::WriteAllText((Join-Path $protocol 'release'), 'cleanup')
+        }
+    } catch { $cleanupFailures += 'producer release failed' }
     foreach ($process in $processes) {
-        try { if (!$process.HasExited) { & "$env:SystemRoot\System32\taskkill.exe" /PID $process.Id /T /F | Out-Null; [void]$process.WaitForExit(10000) } } catch { $cleanupFailures += 'process cleanup failed' }
+        try {
+            if (!$process.HasExited -and !$process.WaitForExit(10000)) {
+                & "$env:SystemRoot\System32\taskkill.exe" /PID $process.Id /T /F | Out-Null
+                if (!$process.WaitForExit(10000)) { throw 'Worker did not exit after termination.' }
+            }
+        } catch { $cleanupFailures += 'process cleanup failed' }
     }
     foreach ($account in $accounts) {
         try { Remove-LocalUser -SID $account.SID } catch { $cleanupFailures += 'temporary account cleanup failed' }
@@ -172,6 +195,9 @@ foreach ($name in @('input.tsv', 'result.json')) {
         if (Test-Path -LiteralPath $resolvedFixture) { Remove-Item -LiteralPath $resolvedFixture -Recurse -Force }
     } catch { $cleanupFailures += 'isolated fixture cleanup failed' }
 }
+if ($cleanupFailures.Count) {
+    if ($failure) { Write-Host $failure }
+    throw ($cleanupFailures -join '; ')
+}
 if ($failure) { throw $failure }
-if ($cleanupFailures.Count) { throw ($cleanupFailures -join '; ') }
 Write-Host 'PASS: disposable accounts and fixture removed.'
