@@ -44,7 +44,7 @@ profit and loss and preserving reproducible calculation snapshots.
 - Bound replay metadata to 16 KiB and saved input to 1 MiB; verify saved data
   checksums in chunks before parsing within the configured result-byte budget.
 - Protect capture and replay staging with validated directory ownership and
-  permissions. Reject unsafe ancestry and reparse/symlink paths, use private
+  permissions. Reject unsafe ancestry and reparse/symlink paths, use protected
   temporary stages, and leave existing directory permissions unchanged.
 - Use a Unix process-group supervisor and Windows Job Objects for bounded
   process lifetimes. Isolate Windows helper compilation and replay staging
