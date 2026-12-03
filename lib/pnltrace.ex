@@ -1,6 +1,6 @@
 defmodule Pnltrace do
   @moduledoc "Immutable calculation snapshots and checksum-verified replay."
-  alias Pnltrace.{Canonical, JSON, Paths, Result}
+  alias Pnltrace.{Canonical, JSON, Paths, Result, Staging}
   @metadata_version 1
 
   def capture!(
@@ -15,10 +15,8 @@ defmodule Pnltrace do
     store = Paths.expand!(store)
     canonical = Canonical.normalize_file!(input)
     kernel_hash = file_hash!(kernel)
-    File.mkdir_p!(store)
-    stage = temporary_directory!(store, ".capture-")
 
-    try do
+    Staging.with_directory!(store, ".capture-", false, fn stage ->
       input_path = Path.join(stage, "input.tsv")
       File.write!(input_path, canonical, [:exclusive])
       result = Pnltrace.Kernel.run!(kernel, input_path, timeout_ms, max_output_bytes)
@@ -50,9 +48,7 @@ defmodule Pnltrace do
       publish!(stage, destination, kernel)
 
       id
-    after
-      File.rm_rf!(stage)
-    end
+    end)
   end
 
   def replay!(
@@ -65,12 +61,11 @@ defmodule Pnltrace do
     unless sha256?(id), do: raise(ArgumentError, "invalid snapshot ID")
     store = Paths.expand!(store)
     kernel = Paths.expand!(kernel)
-    temporary_root = Paths.temporary_root!()
+    temporary_root = Staging.replay_root!()
     directory = Path.join(store, id)
     {metadata, input, saved} = verify!(directory, kernel)
-    stage = temporary_directory!(temporary_root, "pnltrace-replay-", true)
 
-    try do
+    Staging.with_directory!(temporary_root, "pnltrace-replay-", true, fn stage ->
       # Run against the bytes just verified, without exposing the saved input to the executable.
       input_path = Path.join(stage, "input.tsv")
       File.write!(input_path, input, [:exclusive])
@@ -85,9 +80,7 @@ defmodule Pnltrace do
 
       unless result == saved, do: raise(ArgumentError, "replay differs from saved result")
       saved
-    after
-      File.rm_rf!(stage)
-    end
+    end)
   end
 
   defp verify!(directory, kernel) do
@@ -155,24 +148,6 @@ defmodule Pnltrace do
 
       {:error, reason} ->
         raise File.Error, reason: reason, action: "publish snapshot", path: destination
-    end
-  end
-
-  defp temporary_directory!(store, prefix, private? \\ false) do
-    path = Path.join(store, prefix <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower))
-    File.mkdir!(path)
-
-    try do
-      # Replay uses shared temporary storage; preserve capture/store sharing and Windows ACLs.
-      if private? and match?({:unix, _}, :os.type()) do
-        File.chmod!(path, 0o700)
-      end
-
-      path
-    rescue
-      error ->
-        File.rm_rf!(path)
-        reraise error, __STACKTRACE__
     end
   end
 
