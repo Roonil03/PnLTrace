@@ -45,6 +45,45 @@ defmodule Pnltrace.Paths do
     expand!(root)
   end
 
+  def unix_supervisor_root! do
+    # Executable extraction needs an ancestry whose entries cannot be replaced
+    # by other accounts. Do not inherit an arbitrary shared TMPDIR boundary.
+    default = if :os.type() == {:unix, :darwin}, do: "/private/tmp", else: "/tmp"
+    root = System.get_env("PNLTRACE_SUPERVISOR_TMPDIR") || default
+    {uid, 0} = System.cmd("/usr/bin/id", ["-u"])
+    require_unix_supervisor_root!(root, uid |> String.trim() |> String.to_integer())
+  end
+
+  @doc false
+  def require_unix_supervisor_root!(root, uid) do
+    root = Path.expand(root)
+
+    root
+    |> Path.split()
+    |> Enum.scan(fn part, parent -> Path.join(parent, part) end)
+    |> Enum.each(fn path ->
+      case File.lstat(path) do
+        {:ok, %{type: :directory, uid: owner, mode: mode}} when owner == 0 or owner == uid ->
+          unless Bitwise.band(mode, 0o022) == 0 or Bitwise.band(mode, 0o1000) != 0,
+            do: unsafe_supervisor_root!()
+
+        _ ->
+          unsafe_supervisor_root!()
+      end
+    end)
+
+    root
+  end
+
+  defp unsafe_supervisor_root!,
+    do:
+      raise(
+        ArgumentError,
+        "Unix supervisor temporary root requires directories owned by the caller or root, " <>
+          "no symlinks, and no group/other write access without the sticky bit; " <>
+          "set PNLTRACE_SUPERVISOR_TMPDIR to a trusted executable filesystem"
+      )
+
   defp valid_windows_path?(path),
     do: String.valid?(path) and not String.contains?(path, <<0>>)
 

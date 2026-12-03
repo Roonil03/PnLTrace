@@ -41,9 +41,17 @@ mix escript.build
 
 Capture prints a 64-character snapshot ID. On Windows, select the generated `pnltrace-kernel.exe` path (multi-configuration generators can put it under `build/Release/`) and invoke the CLI with `escript pnltrace ...`.
 
+The Windows bridge compiles in memory using per-run private scratch under the account's protected `LOCALAPPDATA`, independent of inherited `TEMP`/`TMP` and the snapshot store. It validates the compiler directory's owner, ACL and ancestry before compilation and cleans scratch on exit. A redirected `LOCALAPPDATA` with replaceable ancestry is rejected. This includes some packaged application sandboxes; use the account's ordinary protected local application directory when invoking the CLI there.
+
 Windows paths support CJK and accented names. Some Erlang/OTP releases, including OTP 27, [truncate supplementary Unicode characters during filename conversion](https://github.com/erlang/otp/blob/OTP-27.3/erts/emulator/beam/erl_unicode.c), so names containing characters such as 😀 can resolve to a different file. PnLTrace checks the runtime's conversion and rejects affected input, executable, snapshot-store and temporary-directory paths before accessing them. On affected runtimes, use names without supplementary characters. The C++ kernel invoked directly supports native Windows Unicode paths, including those characters.
 
 Capture and replay allow 30 seconds for the kernel calculation by default. For a larger ledger, pass `--timeout-ms 120000` to allow two minutes.
+
+On Unix, `mix compile` builds a small POSIX supervisor with CMake and the C++17 compiler and embeds it in the application and escript. Build the escript on the OS and architecture where it will run; the installed CLI does not require CMake or a compiler. Each invocation briefly materializes the embedded helper in a private directory, then unlinks it before starting the kernel. The default executable temporary root is `/tmp` (`/private/tmp` on macOS). To use another executable filesystem, set `PNLTRACE_SUPERVISOR_TMPDIR`. Every directory in that path must be owned by the caller or root, must not be a symlink, and must disallow group/other writes unless sticky. An unsafe root is rejected before kernel launch. This setting is independent of `TMPDIR` and snapshot storage.
+
+The Unix supervisor waits for the direct kernel's exit status and stdout EOF. Wrappers may exit before their workers finish writing; the deadline and byte budget still apply. Before returning, it terminates any remaining processes in the owned process group, including workers that closed stdout. EOF from a cancelled caller also stops that group.
+
+Kernel stdout is limited to 16 MiB (16,777,216 bytes) by default. Pass `--max-output-bytes N` to configure a positive byte budget up to 2,147,483,647. Output exactly at the limit succeeds unchanged; exceeding it terminates the kernel process tree and reports the limit. Capture and replay remove their temporary stages after a limit error. Windows transports stdout and timeout status through inherited pipes without output or timeout files in the shared store. The Elixir `capture!`, `replay!`, and `Pnltrace.Kernel.run!` functions accept the byte budget as an optional argument after the timeout.
 
 ```sh
 ./pnltrace replay SNAPSHOT_ID --kernel ./build/pnltrace-kernel --store snapshots

@@ -7,6 +7,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY mix.exs .formatter.exs ./
 COPY lib ./lib
+COPY native ./native
 COPY kernel ./kernel
 COPY test ./test
 COPY examples/trades.tsv ./examples/trades.tsv

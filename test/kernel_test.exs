@@ -27,6 +27,43 @@ defmodule Pnltrace.KernelTest do
     end
   end
 
+  test "validates the output budget before launching a process" do
+    assert Kernel.default_max_output_bytes() == 16_777_216
+
+    for maximum <- [0, -1, 2_147_483_648, :infinity, "32", 1.5] do
+      assert_raise ArgumentError, ~r/kernel output limit must be between/, fn ->
+        Kernel.run!("missing executable", "missing input", 1000, maximum)
+      end
+    end
+  end
+
+  test "preserves bytes below and at the budget and rejects one byte over", context do
+    for count <- [31, 32] do
+      File.write!(context.input, "bytes#{count}")
+      expected = binary_part(:binary.copy(<<0, 255, 65, 10>>, 8), 0, count)
+      assert Kernel.run!(context.kernel, context.input, 5_000, 32) == expected
+    end
+
+    File.write!(context.input, "bytes33")
+
+    assert_raise ArgumentError, "kernel stdout exceeded 32 bytes", fn ->
+      Kernel.run!(context.kernel, context.input, 5_000, 32)
+    end
+
+    assert File.ls!(context.directory) == [Path.basename(context.input)]
+  end
+
+  test "overflow stops a live producer", context do
+    File.write!(context.input, "noisy")
+
+    assert_raise ArgumentError, "kernel stdout exceeded 16 bytes", fn ->
+      Kernel.run!(context.kernel, context.input, 5_000, 16)
+    end
+
+    pid = (context.input <> ".pid") |> File.read!() |> String.trim() |> String.to_integer()
+    refute process_alive?(pid)
+  end
+
   test "drains complete binary stdout and preserves ordinary exit statuses", %{
     kernel: kernel,
     input: input,
@@ -83,7 +120,7 @@ defmodule Pnltrace.KernelTest do
     refute Enum.any?(File.ls!(directory), &String.starts_with?(&1, ".kernel-stdout-"))
   end
 
-  test "capture and replay remove staging directories after a timeout", %{
+  test "capture and replay remove staging directories after a timeout or overflow", %{
     kernel: fixture,
     input: input,
     directory: directory
@@ -91,50 +128,57 @@ defmodule Pnltrace.KernelTest do
     kernel = Path.join(directory, Path.basename(fixture))
     File.cp!(fixture, kernel)
     if match?({:unix, _}, :os.type()), do: File.chmod!(kernel, 0o700)
-    store = Path.join(directory, "snapshots")
-    File.write!(input, "V\t1\t0\n")
-    File.write!(kernel <> ".mode", "hang")
 
-    assert_raise ArgumentError, "kernel timed out after #{@fixture_timeout} ms", fn ->
-      Pnltrace.capture!(input, kernel, store, @fixture_timeout)
+    for {mode, timeout, maximum, message} <- [
+          {"hang", @fixture_timeout, Kernel.default_max_output_bytes(),
+           "kernel timed out after #{@fixture_timeout} ms"},
+          {"output", 5_000, 32, "kernel stdout exceeded 32 bytes"}
+        ] do
+      store = Path.join(directory, "snapshots-" <> mode)
+      File.write!(input, "V\t1\t0\n")
+      File.write!(kernel <> ".mode", mode)
+
+      assert_raise ArgumentError, message, fn ->
+        Pnltrace.capture!(input, kernel, store, timeout, maximum)
+      end
+
+      assert File.ls!(store) == []
+      capture_stage = File.read!(kernel <> ".input") |> Path.dirname()
+      refute File.exists?(capture_stage)
+
+      result =
+        %{
+          "calculation_version" => "1",
+          "recorded_pnl" => 0,
+          "explained_pnl" => 0,
+          "residual" => 0,
+          "positions" => [],
+          "signals" => [],
+          "fills" => [],
+          "components" =>
+            Map.new(
+              ~w(position_pnl signal_pnl execution_pnl fees net_execution_pnl explained_pnl),
+              &{&1, 0}
+            )
+        }
+        |> Pnltrace.JSON.encode()
+
+      File.write!(kernel <> ".result", result)
+      File.write!(kernel <> ".mode", "snapshot")
+      id = Pnltrace.capture!(input, kernel, store, 5_000)
+      snapshot = Path.join(store, id)
+      saved = Map.new(File.ls!(snapshot), &{&1, File.read!(Path.join(snapshot, &1))})
+      File.write!(kernel <> ".mode", mode)
+
+      assert_raise ArgumentError, message, fn ->
+        Pnltrace.replay!(id, kernel, store, timeout, maximum)
+      end
+
+      assert File.ls!(store) == [id]
+      assert Map.new(File.ls!(snapshot), &{&1, File.read!(Path.join(snapshot, &1))}) == saved
+      replay_stage = File.read!(kernel <> ".input") |> Path.dirname()
+      refute File.exists?(replay_stage)
     end
-
-    assert File.ls!(store) == []
-    capture_stage = File.read!(kernel <> ".input") |> Path.dirname()
-    refute File.exists?(capture_stage)
-
-    result =
-      %{
-        "calculation_version" => "1",
-        "recorded_pnl" => 0,
-        "explained_pnl" => 0,
-        "residual" => 0,
-        "positions" => [],
-        "signals" => [],
-        "fills" => [],
-        "components" =>
-          Map.new(
-            ~w(position_pnl signal_pnl execution_pnl fees net_execution_pnl explained_pnl),
-            &{&1, 0}
-          )
-      }
-      |> Pnltrace.JSON.encode()
-
-    File.write!(kernel <> ".result", result)
-    File.write!(kernel <> ".mode", "snapshot")
-    id = Pnltrace.capture!(input, kernel, store, 5_000)
-    snapshot = Path.join(store, id)
-    saved = Map.new(File.ls!(snapshot), &{&1, File.read!(Path.join(snapshot, &1))})
-    File.write!(kernel <> ".mode", "hang")
-
-    assert_raise ArgumentError, "kernel timed out after #{@fixture_timeout} ms", fn ->
-      Pnltrace.replay!(id, kernel, store, @fixture_timeout)
-    end
-
-    assert File.ls!(store) == [id]
-    assert Map.new(File.ls!(snapshot), &{&1, File.read!(Path.join(snapshot, &1))}) == saved
-    replay_stage = File.read!(kernel <> ".input") |> Path.dirname()
-    refute File.exists?(replay_stage)
   end
 
   defp temporary_directory! do
@@ -173,6 +217,11 @@ defmodule Pnltrace.KernelTest do
             return 0;
           }
           byte[] bytes = new byte[] {0, 255, 65, 10};
+          if (mode.StartsWith("bytes")) {
+            int count = Int32.Parse(mode.Substring(5));
+            for (int i = 0; i < count; i++) output.WriteByte(bytes[i % 4]);
+            return 0;
+          }
           if (mode == "output") {
             byte[] buffer = new byte[262144];
             for (int i = 0; i < buffer.Length; i++) buffer[i] = bytes[i % 4];
@@ -212,6 +261,10 @@ defmodule Pnltrace.KernelTest do
           exit7) exit 7 ;;
           exit124) exit 124 ;;
           snapshot) cat "$0.result"; exit 0 ;;
+          bytes*)
+            n=${mode#bytes}; i=0
+            while [ "$i" -lt "$n" ]; do printf '\\000\\377A\\n'; i=$((i + 4)); done | head -c "$n"
+            exit 0 ;;
           output)
             i=0
             while [ "$i" -lt 65536 ]; do printf '\\000\\377A\\n'; i=$((i + 1)); done
