@@ -1,5 +1,6 @@
 # Bootstrap uses only managed framework APIs, before Add-Type can invoke CodeDom.
 # The existing ancestry must prevent replacement as well as ACL/owner changes.
+$ProgressPreference = 'SilentlyContinue'
 function Initialize-PnltraceCompiler {
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
     $installer = ([Security.Principal.NTAccount]::new('NT SERVICE', 'TrustedInstaller')).Translate([Security.Principal.SecurityIdentifier])
