@@ -42,6 +42,9 @@ def main():
         for invalid_timeout in ("0", "-1", "2147483648", "abc"):
             run("capture", "--input", ledger, "--kernel", kernel, "--store", store,
                 "--timeout-ms", invalid_timeout, success=False)
+        for invalid_limit in ("0", "-1", "2147483648", "abc"):
+            run("capture", "--input", ledger, "--kernel", kernel, "--store", store,
+                "--max-output-bytes", invalid_limit, success=False)
         assert not store.exists()
         capture = ["capture", "--input", ledger, *options]
         snapshot_id = run(*capture).decode("ascii").strip()
@@ -56,6 +59,11 @@ def main():
         saved = result_file.read_bytes()
         replay = ["replay", snapshot_id, *options]
         assert run(*replay) == saved
+        assert run(*replay, "--max-output-bytes", str(len(saved))) == saved
+        for command in (capture, replay):
+            error = run(*command, "--max-output-bytes", str(len(saved) - 1), success=False)
+            assert f"kernel stdout exceeded {len(saved) - 1} bytes".encode() in error
+        assert sorted(path.name for path in store.iterdir()) == [snapshot_id]
         result = json.loads(saved)
         assert (result["recorded_pnl"], result["explained_pnl"], result["residual"]) == (1460, 1460, 0)
         meta = json.loads(original_metadata)

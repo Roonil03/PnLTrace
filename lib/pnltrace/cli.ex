@@ -2,8 +2,8 @@ defmodule Pnltrace.CLI do
   @moduledoc false
   @usage """
   Usage:
-    pnltrace capture --input INPUT.tsv --kernel EXECUTABLE [--store snapshots] [--timeout-ms N]
-    pnltrace replay SNAPSHOT_ID --kernel EXECUTABLE [--store snapshots] [--timeout-ms N]
+    pnltrace capture --input INPUT.tsv --kernel EXECUTABLE [--store snapshots] [--timeout-ms N] [--max-output-bytes N]
+    pnltrace replay SNAPSHOT_ID --kernel EXECUTABLE [--store snapshots] [--timeout-ms N] [--max-output-bytes N]
 
   Amounts are integer cents and quantities integer shares. Input format and examples: README.md.
   """
@@ -31,7 +31,8 @@ defmodule Pnltrace.CLI do
             input: [:string, :keep],
             kernel: [:string, :keep],
             store: [:string, :keep],
-            timeout_ms: [:integer, :keep]
+            timeout_ms: [:integer, :keep],
+            max_output_bytes: [:integer, :keep]
           ]
         )
 
@@ -46,17 +47,29 @@ defmodule Pnltrace.CLI do
       unless timeout_ms in 1..2_147_483_647,
         do: raise(ArgumentError, "--timeout-ms must be between 1 and 2147483647")
 
+      max_output_bytes =
+        Keyword.get(options, :max_output_bytes, Pnltrace.Kernel.default_max_output_bytes())
+
+      unless max_output_bytes in 1..2_147_483_647,
+        do: raise(ArgumentError, "--max-output-bytes must be between 1 and 2147483647")
+
       output =
         case positional do
           ["capture"] ->
-            Pnltrace.capture!(required_option!(options, :input), kernel, store, timeout_ms) <>
+            Pnltrace.capture!(
+              required_option!(options, :input),
+              kernel,
+              store,
+              timeout_ms,
+              max_output_bytes
+            ) <>
               "\n"
 
           ["replay", id] ->
             if Keyword.has_key?(options, :input),
               do: raise(ArgumentError, "replay does not accept --input")
 
-            Pnltrace.replay!(id, kernel, store, timeout_ms)
+            Pnltrace.replay!(id, kernel, store, timeout_ms, max_output_bytes)
 
           _ ->
             raise ArgumentError, @usage

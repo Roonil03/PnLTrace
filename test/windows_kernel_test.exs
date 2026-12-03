@@ -44,6 +44,18 @@ defmodule Pnltrace.WindowsKernelTest do
     assert_no_transport_files!(context.directory)
   end
 
+  test "overflow terminates every member of a small process tree", context do
+    File.write!(context.input, "tree")
+
+    assert_raise ArgumentError, "kernel stdout exceeded 1024 bytes", fn ->
+      Kernel.run!(context.kernel, context.input, 10_000, 1_024)
+    end
+
+    assert length(fixture_pids(context.input)) == 7
+    assert_dead!(fixture_pids(context.input))
+    assert_no_transport_files!(context.directory)
+  end
+
   test "isolates twelve concurrent binary outputs", context do
     1..12
     |> Task.async_stream(
@@ -64,20 +76,18 @@ defmodule Pnltrace.WindowsKernelTest do
 
   test "an abandoned bridge startup cannot launch a late kernel", context do
     File.write!(context.input, "orphan")
-    spool = Path.join(context.directory, "abandoned.stdout")
-    port = bridge_port(context.kernel, context.input, spool)
+    port = bridge_port(context.kernel, context.input)
     {:os_pid, bridge_pid} = Port.info(port, :os_pid)
     Port.close(port)
 
     assert_dead!([bridge_pid])
     assert fixture_pids(context.input) == []
-    refute File.exists?(spool)
+    assert_no_transport_files!(context.directory)
   end
 
   test "closing bridge stdin cancels its active native job", context do
     File.write!(context.input, "orphan")
-    spool = Path.join(context.directory, "cancelled.stdout")
-    port = bridge_port(context.kernel, context.input, spool)
+    port = bridge_port(context.kernel, context.input)
     {:os_pid, bridge_pid} = Port.info(port, :os_pid)
     await_ready!(port, "")
     Port.command(port, "start\n")
@@ -85,11 +95,10 @@ defmodule Pnltrace.WindowsKernelTest do
     Port.close(port)
 
     assert_dead!([bridge_pid | fixture_pids(context.input)])
-    refute File.exists?(spool <> ".timeout")
-    File.rm!(spool)
+    assert_no_transport_files!(context.directory)
   end
 
-  defp bridge_port(kernel, input, spool) do
+  defp bridge_port(kernel, input) do
     script = File.read!(Path.expand("../lib/pnltrace/windows_kernel.ps1", __DIR__))
     encoded = script |> :unicode.characters_to_binary(:utf8, {:utf16, :little}) |> Base.encode64()
 
@@ -108,7 +117,7 @@ defmodule Pnltrace.WindowsKernelTest do
           [
             {"PNLTRACE_KERNEL_PATH_BASE64", Base.encode64(kernel)},
             {"PNLTRACE_KERNEL_INPUT_BASE64", Base.encode64(input)},
-            {"PNLTRACE_KERNEL_STDOUT_BASE64", Base.encode64(spool)},
+            {"PNLTRACE_KERNEL_MAX_OUTPUT_BYTES", "16777216"},
             {"PNLTRACE_KERNEL_TIMEOUT", "30000"}
           ],
           fn {key, value} -> {String.to_charlist(key), String.to_charlist(value)} end

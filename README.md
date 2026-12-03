@@ -45,6 +45,8 @@ Windows paths support CJK and accented names. Some Erlang/OTP releases, includin
 
 Capture and replay allow 30 seconds for the kernel calculation by default. For a larger ledger, pass `--timeout-ms 120000` to allow two minutes.
 
+Kernel stdout is limited to 16 MiB (16,777,216 bytes) by default. Pass `--max-output-bytes N` to configure a positive byte budget up to 2,147,483,647. Output exactly at the limit succeeds unchanged; exceeding it terminates the kernel process tree and reports the limit. Capture and replay remove their temporary stages after a limit error. Windows transports stdout and timeout status through inherited pipes without output or timeout files in the shared store. The Elixir `capture!`, `replay!`, and `Pnltrace.Kernel.run!` functions accept the byte budget as an optional argument after the timeout.
+
 ```sh
 ./pnltrace replay SNAPSHOT_ID --kernel ./build/pnltrace-kernel --store snapshots
 ```
