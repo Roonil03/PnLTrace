@@ -168,7 +168,8 @@ defmodule Pnltrace.UnixKernelTest do
     {uid, 0} = System.cmd("/usr/bin/id", ["-u"])
     uid = uid |> String.trim() |> String.to_integer()
     assert Paths.require_unix_supervisor_root!(context.directory, uid) == context.directory
-    File.chmod!(context.directory, 0o1777)
+    {_, 0} = System.cmd("/bin/chmod", ["1777", context.directory])
+    assert Bitwise.band(File.lstat!(context.directory).mode, 0o1000) != 0
     assert Paths.require_unix_supervisor_root!(context.directory, uid) == context.directory
 
     if uid != 0 do
