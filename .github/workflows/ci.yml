@@ -27,6 +27,10 @@ jobs:
         run: mix format --check-formatted
       - name: Compile Elixir
         run: mix compile --warnings-as-errors
+      - name: Verify permissions with two standard accounts on the disposable Windows runner
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        shell: powershell
+        run: ./test/windows_permissions.ps1
       - name: Run Elixir unit tests
         run: mix test --exclude integration
       - name: Run the full Elixir suite
@@ -37,7 +41,3 @@ jobs:
         run: mix escript.build
       - name: Check the installed command line interface
         run: python test/cli_roundtrip.py
-      - name: Verify permissions with two standard accounts on the disposable Windows runner
-        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
-        shell: powershell
-        run: ./test/windows_permissions.ps1
