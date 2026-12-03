@@ -1,0 +1,123 @@
+name: Publish release image
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  packages: write
+
+# Serialize releases, including reruns, so an older build cannot race latest.
+concurrency:
+  group: ghcr-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Validate the release version
+        id: version
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const tag = context.payload.release.tag_name;
+            const match = tag.match(/^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/);
+            const invalidPrerelease = match?.[4]?.split('.').some(part => /^0\d+$/.test(part));
+            if (!match || invalidPrerelease) {
+              throw new Error('Release tag must be a SemVer version, optionally prefixed with v.');
+            }
+            const version = tag.replace(/^v/, '');
+            // Docker tags cannot contain +; preserve build metadata with _.
+            const imageTag = version.replace('+', '_');
+            if (imageTag.length > 128) throw new Error('Version exceeds Docker tag length limit.');
+            core.setOutput('version', version);
+            core.setOutput('tag', imageTag);
+            core.setOutput('stable', !context.payload.release.prerelease && !match[4]);
+            core.setOutput('image', `ghcr.io/${context.repo.owner}/${context.repo.repo}`.toLowerCase());
+
+      - name: Check out the released commit
+        uses: actions/checkout@v4
+        with:
+          # For release events github.sha is the commit in the released tag,
+          # rather than target_commitish (which can be a moving branch).
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Build and test the release image
+        env:
+          IMAGE: ${{ steps.version.outputs.image }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          # The Dockerfile runs C++, Elixir and CLI tests during this build.
+          docker build --platform linux/amd64 --pull \
+            --label "org.opencontainers.image.source=$SOURCE" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --tag "$IMAGE:$TAG" .
+
+      - name: Smoke test the final runtime image
+        env:
+          IMAGE: ${{ steps.version.outputs.image }}:${{ steps.version.outputs.tag }}
+        run: |
+          docker run --rm "$IMAGE" --help
+          volume="pnltrace-smoke-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker volume create "$volume"
+          trap 'docker volume rm "$volume"' EXIT
+          snapshot_id=$(docker run --rm -v "$volume:/snapshots" "$IMAGE" capture \
+            --input /app/examples/trades.tsv --kernel /app/build/pnltrace-kernel --store /snapshots)
+          [[ "$snapshot_id" =~ ^[0-9a-f]{64}$ ]]
+          docker run --rm -v "$volume:/snapshots" "$IMAGE" replay "$snapshot_id" \
+            --kernel /app/build/pnltrace-kernel --store /snapshots > "$RUNNER_TEMP/replayed.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          result = json.loads((Path(os.environ['RUNNER_TEMP']) / 'replayed.json').read_text())
+          assert (result['recorded_pnl'], result['explained_pnl'], result['residual']) == (1460, 1460, 0)
+          PY
+
+      - name: Decide whether to update latest
+        id: latest
+        if: steps.version.outputs.stable == 'true'
+        uses: actions/github-script@v8
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        with:
+          script: |
+            // Compare numeric SemVer components, not publish dates: publishing
+            // a maintenance release or rerunning an old release must not roll back latest.
+            const stable = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+            const current = process.env.VERSION.match(stable).slice(1, 4).map(BigInt);
+            const releases = await github.paginate(github.rest.repos.listReleases, {
+              ...context.repo, per_page: 100
+            });
+            const newer = releases.some(release => {
+              if (release.draft || release.prerelease) return false;
+              const match = release.tag_name.match(stable);
+              if (!match) return false;
+              const other = match.slice(1, 4).map(BigInt);
+              const index = other.findIndex((part, i) => part !== current[i]);
+              return index !== -1 && other[index] > current[index];
+            });
+            core.setOutput('publish', !newer);
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Push the tested image
+        env:
+          IMAGE: ${{ steps.version.outputs.image }}
+          TAG: ${{ steps.version.outputs.tag }}
+          PUBLISH_LATEST: ${{ steps.latest.outputs.publish }}
+        run: |
+          docker push "$IMAGE:$TAG"
+          if [[ "$PUBLISH_LATEST" == true ]]; then
+            docker tag "$IMAGE:$TAG" "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+          fi
