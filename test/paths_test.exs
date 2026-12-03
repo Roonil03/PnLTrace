@@ -77,13 +77,13 @@ defmodule Pnltrace.PathsTest do
   end
 
   @tag skip: not @unsupported_supplementary
-  test "rejects an affected replay temporary root before reading a snapshot", %{
+  test "rejects an affected Windows replay root before reading a snapshot", %{
     directory: directory
   } do
     collision = Path.join(directory, "\uF600")
     unsafe = Path.join(directory, "😀")
     File.mkdir!(collision)
-    variables = ~w(TMPDIR TEMP TMP)
+    variables = ~w(LOCALAPPDATA)
     previous = Map.new(variables, &{&1, System.get_env(&1)})
 
     on_exit(fn ->
@@ -94,7 +94,7 @@ defmodule Pnltrace.PathsTest do
     end)
 
     # OTP's environment API exposes native UTF-16 units rather than combining
-    # surrogate pairs; this simulates a genuine supplementary Windows TEMP path.
+    # surrogate pairs; this simulates a genuine supplementary Windows LocalAppData path.
     native = :unicode.characters_to_binary(unsafe, :utf8, {:utf16, :little})
     units = for <<unit::16-little <- native>>, do: unit
     Enum.each(variables, &:os.putenv(String.to_charlist(&1), units))
