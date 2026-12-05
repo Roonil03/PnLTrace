@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>PnLTrace · P&amp;L attribution</title>
+    <link rel="stylesheet" href="/app.css">
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="wrap site-header-inner">
+        <a class="wordmark" href="#overview" aria-label="PnLTrace overview">
+          <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+          PnLTrace
+        </a>
+        <span class="local-label"><span aria-hidden="true"></span> Local snapshot viewer</span>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="page-heading">
+        <div>
+          <h1>P&amp;L attribution</h1>
+          <p>Reconcile recorded P&amp;L and inspect the fills behind it.</p>
+        </div>
+        <span id="currency-unit" class="unit-label" hidden></span>
+      </div>
+      <section class="snapshot-bar" aria-label="Current snapshot">
+        <div class="snapshot-selection">
+          <label for="snapshot">Snapshot</label>
+          <div class="snapshot-controls">
+            <select id="snapshot" disabled><option>Loading snapshots…</option></select>
+            <button class="button icon-button" type="button" id="refresh" aria-label="Refresh snapshots" title="Refresh snapshots">↻</button>
+          </div>
+          <p class="snapshot-meta" id="snapshot-meta" hidden></p>
+        </div>
+        <div class="verification">
+          <p class="replay-status" id="replay-status" role="status" hidden></p>
+          <button class="button button-primary" type="button" id="verify" disabled>Verify Replay</button>
+        </div>
+        <p class="notice error" id="replay-error" role="alert" hidden></p>
+      </section>
+      <nav class="view-nav" aria-label="Attribution views">
+        <a href="#overview" aria-current="page">Overview</a>
+        <a href="#scrips">Scrips</a>
+        <a href="#strategies">Strategies</a>
+        <a href="#signals">Signals</a>
+        <a href="#fills">Fills</a>
+        <a href="#compare">Compare</a>
+        <a href="#benchmark">Benchmark preview</a>
+      </nav>
+      <div id="view" aria-busy="true">
+        <section class="panel empty-state" role="status"><h2>Loading snapshots</h2></section>
+      </div>
+    </main>
+  </body>
+</html>

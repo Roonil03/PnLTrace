@@ -4,6 +4,29 @@ PnLTrace answers a daily reconciliation question. How much of the recorded profi
 
 In the [sample ledger](examples/trades.tsv), opening holdings earn $10.00, the trade signal adds $5.00, and execution and fees cost $0.40. That accounts for the full $14.60 recorded profit. Capture saves the inputs and result under a snapshot ID. Replay checks that the same executable produces the same bytes.
 
+## Open a snapshot in the local viewer
+
+Build this checkout using the [platform instructions below](#build-and-run). Capture the bundled ledger, start the viewer, and open the loopback URL printed in your terminal. Stop the viewer with Ctrl+C.
+
+```sh
+mix escript.build
+./pnltrace capture --input examples/trades.tsv --kernel ./build/pnltrace-kernel --store snapshots
+./pnltrace viewer --store snapshots --kernel ./build/pnltrace-kernel
+```
+
+For a Visual Studio Release build on Windows, run these commands in PowerShell:
+
+```powershell
+mix escript.build
+$kernel = (Resolve-Path .\build\Release\pnltrace-kernel.exe).Path
+escript pnltrace capture --input examples/trades.tsv --kernel "$kernel" --store snapshots
+escript pnltrace viewer --store snapshots --kernel "$kernel"
+```
+
+Select the ACME snapshot. Opening holdings contribute +1,000 cents ($10.00), the signal +500 cents ($5.00), gross execution -20 cents (-$0.20), and the fee -20 cents (-$0.20). Both explained and recorded profit are 1,460 cents ($14.60). The residual is zero. These dollar equivalents illustrate the example. Version 1 ledgers do not identify a currency. Select **Verify Replay** to rerun the original calculator and check its output byte for byte.
+
+[Viewer walkthrough, comparison, screenshots and metric definitions](docs/viewer.md)
+
 ## Try the sample with Docker
 
 The release image for `linux/amd64` uses GitHub Container Registry. Docker Desktop users need Linux containers. After version 0.1.0 is published, pull it and show the CLI help:

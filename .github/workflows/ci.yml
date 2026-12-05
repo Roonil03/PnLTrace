@@ -41,3 +41,5 @@ jobs:
         run: mix escript.build
       - name: Check the installed command line interface
         run: python test/cli_roundtrip.py
+      - name: Check the packaged local viewer
+        run: python test/viewer_roundtrip.py
