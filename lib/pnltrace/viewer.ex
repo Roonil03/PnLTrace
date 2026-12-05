@@ -144,16 +144,54 @@ defmodule Pnltrace.Viewer do
         left = open_snapshot(left_id, config)
         right = open_snapshot(right_id, config)
 
+        notes =
+          [
+            comparison_kernel_note(left["metadata"], right["metadata"]),
+            comparison_unit_note(currency(left), currency(right))
+          ]
+          |> Enum.reject(&is_nil/1)
+
+        comparison =
+          left["result"]
+          |> Stats.compare(right["result"])
+          |> Map.update!("notes", &(&1 ++ notes))
+
         json(%{
           "left" => left,
           "right" => right,
-          "comparison" => Stats.compare(left["result"], right["result"])
+          "comparison" => comparison
         })
 
       _ ->
         {:error, 400,
          "comparison requires two snapshot IDs and confirmation of the same reporting period"}
     end
+  end
+
+  defp comparison_kernel_note(%{"kernel_sha256" => checksum}, %{"kernel_sha256" => checksum}),
+    do: nil
+
+  defp comparison_kernel_note(_left, _right),
+    do:
+      "The calculator executable checksums differ. Review the calculator builds before interpreting these movements."
+
+  defp currency(%{"metadata" => metadata, "result" => result}) do
+    currency = if is_nil(metadata["currency"]), do: result["currency"], else: metadata["currency"]
+    if is_binary(currency) and Regex.match?(~r/\A[A-Z]{3}\z/, currency), do: currency
+  end
+
+  defp comparison_unit_note(nil, nil) do
+    "Neither snapshot specifies a currency. Monetary deltas are raw differences in cents (comparison minus baseline). Confirm that both source ledgers use the same currency before interpreting them."
+  end
+
+  defp comparison_unit_note(currency, currency), do: nil
+
+  defp comparison_unit_note(left, right) when is_nil(left) or is_nil(right) do
+    "Only one snapshot specifies a currency. Monetary deltas are raw differences in cents (comparison minus baseline) with unconfirmed units."
+  end
+
+  defp comparison_unit_note(left, right) do
+    "The snapshots report different currencies (#{left} and #{right}). Monetary deltas are raw differences in cents (comparison minus baseline) without currency conversion."
   end
 
   defp json(value),

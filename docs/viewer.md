@@ -1,6 +1,6 @@
 # Read a P&L snapshot
 
-Use the [viewer quick start](../README.md#open-a-snapshot-in-the-local-viewer) to open the snapshot store on this computer. The viewer reads existing snapshots. Capture an input file with the CLI to add a snapshot.
+Use the [viewer quick start](../README.md#open-a-snapshot-in-the-local-viewer) to open the snapshot store on this computer. The viewer reads existing snapshots. Capture an input file with the CLI to add a snapshot. Run the browser and viewer on the same host. The viewer listens on loopback. Inside Docker, that address belongs to the container. For desktop use, launch the viewer on the host. Reading saved results works across calculator builds; replay and benchmark preview require the original executable and a compatible operating system.
 
 ![ACME dashboard with opening, signal, execution and fee contributions bridging to recorded P&L](images/dashboard.png)
 
@@ -30,7 +30,9 @@ On Windows use `escript pnltrace capture --input examples/trades-corrected.tsv -
 
 ![Side-by-side comparison of the original and corrected ACME snapshots](images/comparison.png)
 
-The correction changes the first buy, credits a five-cent rebate, and adds a hedge position and sell fill for ACME. Explained profit falls from 1,460 to 1,327 cents, a change of -133. The books fall from 1,460 to 1,340 cents, a change of -120. The residual therefore increases by 13 cents. Compare position keys and fill IDs to locate added, removed and changed rows. Check differences in scope and calculator version before interpreting changes as corrections.
+The correction changes the first buy, credits a five-cent rebate, and adds a hedge position and sell fill for ACME. Explained profit falls from 1,460 to 1,327 cents, a change of -133. The books fall from 1,460 to 1,340 cents, a change of -120. The residual therefore increases by 13 cents.
+
+Compare position keys and fill IDs to locate added, removed and changed rows. Check differences in scope, calculation version, and calculator executable checksum before interpreting the changes. Version 1 ledgers omit currency. When both snapshots lack currency information, the viewer shows raw differences in cents. Confirm that both source ledgers use the same currency before interpreting those differences. The viewer shows monetary changes as unavailable if only one snapshot specifies a currency or the currencies differ.
 
 ## Try a different reference price
 

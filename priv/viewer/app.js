@@ -159,7 +159,6 @@ function updateSnapshotBar() {
   if (snapshot) {
     snapshotMeta.textContent = `Calculator v${snapshot.metadata.calculation_version} · ${snapshot.metadata.snapshot_id}`;
   }
-  unitLabel.hidden = !snapshot;
   unitLabel.textContent = currencyOf(snapshot) ? `Amounts in ${currencyOf(snapshot)}` : "Amounts in cents";
 }
 
@@ -275,6 +274,7 @@ function panel(title, description = "") {
 }
 
 function render() {
+  unitLabel.hidden = !state.snapshot || state.page === "compare";
   document.querySelectorAll(".view-nav a").forEach(link => {
     if (link.hash === `#${state.page}`) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -670,7 +670,7 @@ function errorNotice(message) {
 function comparisonOutput({ left, right, comparison }) {
   const leftCurrency = currencyOf(left);
   const rightCurrency = currencyOf(right);
-  const sharedCurrency = leftCurrency === rightCurrency;
+  const deltaCurrency = leftCurrency === rightCurrency ? leftCurrency : null;
   const snapshots = el("div", "comparison-labels");
   for (const [label, snapshot] of [["Baseline", left], ["Comparison", right]]) {
     const meta = snapshot.metadata;
@@ -679,7 +679,9 @@ function comparisonOutput({ left, right, comparison }) {
       el("code", "", meta.snapshot_id)));
   }
 
-  const totals = panel("P&L movement", "Change equals comparison minus baseline. The explained change plus the residual change equals the recorded change.");
+  const totals = panel("P&L movement", deltaCurrency === null ?
+    "Monetary changes are unavailable. Each column uses the amount unit of its snapshot." :
+    "Change equals comparison minus baseline. The explained change plus the residual change equals the recorded change.");
   const movements = comparison.movements;
   const rows = [
     ["Opening positions", movements.components.position_pnl], ["Signal P&L", movements.components.signal_pnl],
@@ -687,30 +689,33 @@ function comparisonOutput({ left, right, comparison }) {
     ["Explained P&L", movements.explained_pnl, true], ["Residual", movements.residual, true],
     ["Recorded P&L", movements.recorded_pnl, true]
   ];
-  totals.append(movementTable(rows, ["Baseline", "Comparison"], leftCurrency, rightCurrency));
+  totals.append(movementTable(rows, ["Baseline", "Comparison"], leftCurrency, rightCurrency, deltaCurrency));
   const notes = comparison.notes.filter(Boolean).map(note => el("p", "notice", note));
-  if (!sharedCurrency) notes.push(el("p", "notice", "These snapshots use different amount units. Monetary changes are unavailable."));
   return el("div", "", snapshots, ...notes, totals,
-    changePanel("Position changes", comparison.positions, false, leftCurrency, rightCurrency),
-    changePanel("Fill changes", comparison.fills, true, leftCurrency, rightCurrency));
+    changePanel("Position changes", comparison.positions, false, leftCurrency, rightCurrency, deltaCurrency),
+    changePanel("Fill changes", comparison.fills, true, leftCurrency, rightCurrency, deltaCurrency));
 }
 
 function feeMovement(fees) {
   return { left: -BigInt(fees.left), right: -BigInt(fees.right), delta: -BigInt(fees.delta) };
 }
 
-function movementTable(entries, titles, leftCurrency, rightCurrency) {
+function monetaryDelta(value, currency) {
+  return currency === null ? el("span", "muted", "Unavailable") : amount(value, currency, true);
+}
+
+function movementTable(entries, titles, leftCurrency, rightCurrency, deltaCurrency = leftCurrency) {
   const columns = [{ title: "Component" }, ...[...titles, "Change"].map(title => ({ title, numeric: true }))];
   const rows = entries.map(([label, movement, emphasis]) => {
     const row = [label, amount(movement.left, leftCurrency), amount(movement.right, rightCurrency),
-      leftCurrency === rightCurrency ? amount(movement.delta, leftCurrency, true) : el("span", "muted", "Unavailable")];
+      monetaryDelta(movement.delta, deltaCurrency)];
     row.emphasis = emphasis;
     return row;
   });
   return dataTable(columns, rows, "P&L movement", "compare-table");
 }
 
-function changePanel(title, groups, fills, leftCurrency, rightCurrency) {
+function changePanel(title, groups, fills, leftCurrency, rightCurrency, deltaCurrency) {
   const changes = panel(title);
   const keys = fills ? ["fill_id", "instrument", "strategy", "signal"] : ["instrument", "strategy", "signal"];
   for (const [key, label] of [["added", "Added"], ["removed", "Removed"], ["changed", "Changed"]]) {
@@ -734,7 +739,7 @@ function changePanel(title, groups, fills, leftCurrency, rightCurrency) {
         }
         const delta = row.changes.explained_pnl?.delta ?? "0";
         return [...keys.map(field => identifier(row.right[field])), summary,
-          leftCurrency === rightCurrency ? amount(delta, leftCurrency, true) : el("span", "muted", "Unavailable")];
+          monetaryDelta(delta, deltaCurrency)];
       };
       const update = page => mount.replaceChildren(pagedTable(rows, columns, renderRow, `Changed ${title.toLowerCase().split(" ")[0]} rows`, page, update));
       update(0);

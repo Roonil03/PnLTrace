@@ -54,6 +54,56 @@ defmodule Pnltrace.ViewerHTTPTest do
              get(context, "/api/snapshots")
   end
 
+  test "comparison explains uncertain currencies and preserves exact raw deltas", context do
+    low = archive!(context.store, recorded: -9_223_372_036_854_775_808)
+    high = archive!(context.store)
+    usd = archive!(context.store, recorded: 1, metadata: %{"currency" => "USD"})
+    eur = archive!(context.store, recorded: 2, result: %{"currency" => "EUR"})
+    other_usd = archive!(context.store, recorded: 3, result: %{"currency" => "USD"})
+
+    assert {200, %{"comparison" => comparison}} = compare(context, low, high)
+
+    assert Enum.any?(
+             comparison["notes"],
+             &String.contains?(&1, "Neither snapshot specifies a currency")
+           )
+
+    assert comparison["movements"]["recorded_pnl"] == %{
+             "left" => "-9223372036854775808",
+             "right" => "9223372036854775807",
+             "delta" => "18446744073709551615"
+           }
+
+    for {left, right} <- [{usd, low}, {low, usd}] do
+      assert {200, %{"comparison" => %{"notes" => notes}}} = compare(context, left, right)
+      assert Enum.any?(notes, &String.contains?(&1, "Only one snapshot specifies a currency"))
+    end
+
+    assert {200, %{"comparison" => comparison}} = compare(context, usd, eur)
+
+    assert Enum.any?(
+             comparison["notes"],
+             &String.contains?(&1, "different currencies (USD and EUR)")
+           )
+
+    assert comparison["movements"]["recorded_pnl"]["delta"] == "1"
+
+    assert {200, %{"comparison" => %{"notes" => notes}}} = compare(context, usd, other_usd)
+    refute Enum.any?(notes, &String.contains?(&1, "currency"))
+  end
+
+  test "comparison flags differing calculators with the same calculation version", context do
+    baseline = archive!(context.store)
+    changed = archive!(context.store, kernel: "different kernel")
+
+    assert {200, %{"comparison" => %{"notes" => notes}}} = compare(context, baseline, changed)
+    assert "Both snapshots use calculation version 1." in notes
+    assert Enum.any?(notes, &String.contains?(&1, "calculator executable checksums differ"))
+
+    assert {200, %{"comparison" => %{"notes" => notes}}} = compare(context, baseline, baseline)
+    refute Enum.any?(notes, &String.contains?(&1, "checksums differ"))
+  end
+
   test "rejects rebinding, cross-origin and unframed execution requests", context do
     assert {403, _} = get(context, "/api/snapshots", host: "other.example:#{context.port}")
     assert {403, _} = get(context, "/api/snapshots", headers: ["Origin: http://other.example"])
@@ -77,6 +127,9 @@ defmodule Pnltrace.ViewerHTTPTest do
 
   defp get(context, path, opts \\ []), do: request(context, "GET", path, "", opts)
 
+  defp compare(context, left, right),
+    do: get(context, "/api/compare?left=#{left}&right=#{right}&same_period=true")
+
   defp request(context, method, path, body, opts) do
     {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, context.port, [:binary, active: false])
 
@@ -99,16 +152,17 @@ defmodule Pnltrace.ViewerHTTPTest do
     end
   end
 
-  defp archive!(store) do
-    maximum = 9_223_372_036_854_775_807
-    input = "V\t1\t#{maximum}\n"
+  defp archive!(store, opts \\ []) do
+    recorded = Keyword.get(opts, :recorded, 9_223_372_036_854_775_807)
+    kernel = Keyword.get(opts, :kernel, "another kernel")
+    input = "V\t1\t#{recorded}\n"
 
     result =
-      JSON.encode(%{
+      %{
         "calculation_version" => "1",
-        "recorded_pnl" => maximum,
+        "recorded_pnl" => recorded,
         "explained_pnl" => 0,
-        "residual" => maximum,
+        "residual" => recorded,
         "components" =>
           Map.new(
             ~w(position_pnl signal_pnl execution_pnl fees net_execution_pnl explained_pnl),
@@ -117,10 +171,12 @@ defmodule Pnltrace.ViewerHTTPTest do
         "positions" => [],
         "signals" => [],
         "fills" => []
-      })
+      }
+      |> Map.merge(Keyword.get(opts, :result, %{}))
+      |> JSON.encode()
 
     [input_hash, kernel_hash, result_hash] =
-      digests = Enum.map([input, "another kernel", result], &hash/1)
+      digests = Enum.map([input, kernel, result], &hash/1)
 
     id = hash(Enum.join(["pnltrace-snapshot-v1" | digests], "\n") <> "\n")
     path = Path.join(store, id)
@@ -128,9 +184,8 @@ defmodule Pnltrace.ViewerHTTPTest do
     File.write!(Path.join(path, "input.tsv"), input)
     File.write!(Path.join(path, "result.json"), result)
 
-    File.write!(
-      Path.join(path, "metadata.json"),
-      JSON.encode(%{
+    metadata =
+      %{
         "snapshot_version" => 1,
         "snapshot_id" => id,
         "input_sha256" => input_hash,
@@ -138,8 +193,11 @@ defmodule Pnltrace.ViewerHTTPTest do
         "result_sha256" => result_hash,
         "calculation_version" => "1",
         "created_at" => "2026-12-05T00:00:00Z"
-      })
-    )
+      }
+      |> Map.merge(Keyword.get(opts, :metadata, %{}))
+      |> JSON.encode()
+
+    File.write!(Path.join(path, "metadata.json"), metadata)
 
     id
   end

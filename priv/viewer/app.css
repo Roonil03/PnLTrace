@@ -162,6 +162,7 @@ select { text-overflow: ellipsis; }
 .comparison-output .notice { margin-bottom: 13px; }
 .comparison-output .panel-header, .preview-output .panel-header { padding-bottom: 12px; }
 .comparison-labels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+.comparison-labels .panel + .panel { margin-top: 0; }
 .comparison-snapshot { padding: 13px 16px; }
 .comparison-snapshot h3 { font-size: .91rem; }
 .comparison-snapshot p, .comparison-snapshot code { font-size: .79rem; color: var(--muted); }
