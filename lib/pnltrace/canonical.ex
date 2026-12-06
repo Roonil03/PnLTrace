@@ -91,6 +91,26 @@ defmodule Pnltrace.Canonical do
     text |> parse!() |> render!()
   end
 
+  @doc false
+  def replace_reference_price!(text, fill_id, price) do
+    unless is_integer(price) and price in 0..9_223_372_036_854_775_807,
+      do: raise(ArgumentError, "reference price must be nonnegative signed 64-bit integer cents")
+
+    ledger = parse!(text)
+
+    {fills, found?} =
+      Enum.map_reduce(ledger.fills, false, fn
+        {key, ^fill_id, quantity, fill_price, _reference, fee}, _ ->
+          {{key, fill_id, quantity, fill_price, price, fee}, true}
+
+        fill, found? ->
+          {fill, found?}
+      end)
+
+    unless found?, do: raise(ArgumentError, "fill ID is not in this snapshot")
+    render!(%{ledger | fills: fills})
+  end
+
   defp render!(%{recorded: recorded, positions: positions, fills: fills}) do
     output =
       [["V", "1", recorded]] ++

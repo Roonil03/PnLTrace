@@ -115,6 +115,49 @@ defmodule Pnltrace.Result do
     value
   end
 
+  @doc false
+  def validate_reference_shift!(saved, preview, fill_id, price) do
+    fill = Enum.find(saved["fills"], &(&1["fill_id"] == fill_id))
+    position = position_key(fill)
+    signal = signal_key(fill)
+    shift = fill["quantity"] * (price - fill["reference_price"])
+    shift_components = &shift_reference_components(&1, shift)
+
+    expected =
+      saved
+      |> Map.update!("components", shift_components)
+      |> Map.update!(
+        "positions",
+        &update_row(&1, fn row -> position_key(row) == position end, shift_components)
+      )
+      |> Map.update!(
+        "signals",
+        &update_row(&1, fn row -> signal_key(row) == signal end, shift_components)
+      )
+      |> Map.update!("fills", fn fills ->
+        update_row(fills, &(&1["fill_id"] == fill_id), fn row ->
+          row |> shift_components.() |> Map.put("reference_price", price)
+        end)
+      end)
+
+    unless preview == expected,
+      do:
+        invalid!(
+          "reference-price preview changed saved P&L outside signal and execution allocation"
+        )
+  end
+
+  defp shift_reference_components(row, shift) do
+    row
+    |> Map.update!("signal_pnl", &(&1 - shift))
+    |> Map.update!("execution_pnl", &(&1 + shift))
+    |> Map.update!("net_execution_pnl", &(&1 + shift))
+  end
+
+  defp update_row(rows, matches?, update) do
+    Enum.map(rows, fn row -> if matches?.(row), do: update.(row), else: row end)
+  end
+
   defp validate_components!(value) do
     unless is_map(value) and Enum.all?(@components, &integer?(value[&1])),
       do: invalid!("invalid kernel component schema")

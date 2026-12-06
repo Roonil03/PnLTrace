@@ -64,24 +64,73 @@ defmodule Pnltrace do
     kernel = Paths.expand!(kernel)
     temporary_root = Staging.replay_root!()
     directory = Path.join(store, id)
-    {metadata, input, saved} = verify!(directory, kernel, max_output_bytes)
+    {metadata, input, saved, _parsed} = verify!(directory, kernel, max_output_bytes)
 
     Staging.with_directory!(temporary_root, "pnltrace-replay-", true, fn stage ->
-      # Run against the bytes just verified, without exposing the saved input to the executable.
-      input_path = Path.join(stage, "input.tsv")
-      File.write!(input_path, input, [:exclusive])
-      result = Pnltrace.Kernel.run!(kernel, input_path, timeout_ms, max_output_bytes)
-      Result.validate!(result, input)
-
-      unless Canonical.read!(input_path) == input,
-        do: raise(ArgumentError, "input changed during replay")
-
-      if file_hash!(kernel) != metadata["kernel_sha256"],
-        do: raise(ArgumentError, "kernel changed during replay")
+      {result, _parsed} =
+        recalculate!(stage, input, metadata, kernel, timeout_ms, max_output_bytes, "replay")
 
       unless result == saved, do: raise(ArgumentError, "replay differs from saved result")
       saved
     end)
+  end
+
+  @doc false
+  def snapshot_ids!(store) do
+    store
+    |> Paths.expand!()
+    |> File.ls!()
+    |> Enum.filter(&sha256?/1)
+    |> Enum.sort()
+  end
+
+  @doc false
+  def read_snapshot!(id, store, max_output_bytes \\ Pnltrace.Kernel.default_max_output_bytes()) do
+    unless sha256?(id), do: raise(ArgumentError, "invalid snapshot ID")
+    directory = Path.join(Paths.expand!(store), id)
+    {metadata, _input, _saved, parsed} = verify!(directory, nil, max_output_bytes)
+    {metadata, parsed}
+  end
+
+  @doc false
+  def preview_reference!(id, kernel, store, fill_id, price, timeout_ms, max_output_bytes) do
+    unless sha256?(id), do: raise(ArgumentError, "invalid snapshot ID")
+    directory = Path.join(Paths.expand!(store), id)
+    kernel = Paths.expand!(kernel)
+    {metadata, input, _saved, parsed} = verify!(directory, kernel, max_output_bytes)
+    preview_input = Canonical.replace_reference_price!(input, fill_id, price)
+
+    Staging.with_directory!(Staging.replay_root!(), "pnltrace-preview-", true, fn stage ->
+      {_result, preview} =
+        recalculate!(
+          stage,
+          preview_input,
+          metadata,
+          kernel,
+          timeout_ms,
+          max_output_bytes,
+          "preview"
+        )
+
+      Result.validate_reference_shift!(parsed, preview, fill_id, price)
+      {metadata, parsed, preview}
+    end)
+  end
+
+  defp recalculate!(stage, input, metadata, kernel, timeout_ms, max_output_bytes, operation) do
+    # Run against a private copy of the retained bytes, without exposing the archive path.
+    input_path = Path.join(stage, "input.tsv")
+    File.write!(input_path, input, [:exclusive])
+    result = Pnltrace.Kernel.run!(kernel, input_path, timeout_ms, max_output_bytes)
+    parsed = Result.validate!(result, input)
+
+    unless Canonical.read!(input_path) == input,
+      do: raise(ArgumentError, "input changed during #{operation}")
+
+    if file_hash!(kernel) != metadata["kernel_sha256"],
+      do: raise(ArgumentError, "kernel changed during #{operation}")
+
+    {result, parsed}
   end
 
   defp verify!(directory, kernel, max_output_bytes) do
@@ -127,7 +176,7 @@ defmodule Pnltrace do
         metadata["result_sha256"]
       )
 
-    unless file_hash!(kernel) == metadata["kernel_sha256"],
+    if kernel != nil and file_hash!(kernel) != metadata["kernel_sha256"],
       do: raise(ArgumentError, "kernel checksum mismatch")
 
     # Both checksums have passed. Normalize and parse only the retained bytes.
@@ -139,7 +188,7 @@ defmodule Pnltrace do
     unless metadata["calculation_version"] == parsed["calculation_version"],
       do: raise(ArgumentError, "calculation version mismatch")
 
-    {metadata, input, result}
+    {metadata, input, result, parsed}
   end
 
   defp publish!(stage, destination, kernel, max_output_bytes) do

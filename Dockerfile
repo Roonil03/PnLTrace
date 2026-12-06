@@ -9,10 +9,11 @@ RUN apt-get update \
 WORKDIR /app
 COPY mix.exs .formatter.exs ./
 COPY lib ./lib
+COPY priv ./priv
 COPY native ./native
 COPY kernel ./kernel
 COPY test ./test
-COPY examples/trades.tsv ./examples/trades.tsv
+COPY examples ./examples
 ENV PNLTRACE_KERNEL=/app/build/pnltrace-kernel
 
 RUN cmake -S kernel -B build -DCMAKE_BUILD_TYPE=Release \
@@ -23,7 +24,8 @@ RUN cmake -S kernel -B build -DCMAKE_BUILD_TYPE=Release \
     && mix test --exclude integration \
     && mix test \
     && mix escript.build \
-    && python3 test/cli_roundtrip.py
+    && python3 test/cli_roundtrip.py \
+    && python3 test/viewer_roundtrip.py
 
 FROM base AS runtime
 LABEL org.opencontainers.image.title="PnLTrace" \
@@ -41,7 +43,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=build /app/pnltrace /app/pnltrace
 COPY --from=build /app/build/pnltrace-kernel /app/build/pnltrace-kernel
-COPY --from=build /app/examples/trades.tsv /app/examples/trades.tsv
+COPY --from=build /app/examples /app/examples
 ENV HOME=/home/pnltrace \
     PNLTRACE_KERNEL=/app/build/pnltrace-kernel
 USER 10001:10001

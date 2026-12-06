@@ -5,6 +5,7 @@
 .aws
 _build
 deps
+assets/node_modules
 **/build
 pnltrace
 snapshots
