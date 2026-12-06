@@ -1,14 +1,31 @@
 # Read a P&L snapshot
 
-Use the [viewer quick start](../README.md#open-a-snapshot-in-the-local-viewer) to open the snapshot store on this computer. The viewer reads existing snapshots. Capture an input file with the CLI to add a snapshot. Run the browser and viewer on the same host. The viewer listens on loopback. Inside Docker, that address belongs to the container. For desktop use, launch the viewer on the host. Reading saved results works across calculator builds; replay and benchmark preview require the original executable and a compatible operating system.
+Start the viewer on the computer where you will open the browser. It listens on loopback, a network address that reaches only that computer. Inside Docker, that address reaches only the container. A snapshot holds the saved ledger, its calculated result and the information needed to check them. Use the command line to capture one. [Viewer quick start](../README.md#open-a-snapshot-in-the-local-viewer)
 
-![ACME dashboard with opening, signal, execution and fee contributions bridging to recorded P&L](images/dashboard.png)
+Choose a snapshot and open **Overview**. Read the recorded P&L from the books, the amount the calculator explains, and the difference still to account for. For the corrected ACME example, the books record 1,340 cents and the components explain 1,327 cents. The remaining 13 cents are the residual.
+
+![Corrected ACME ledger showing 1,327 cents explained against 1,340 cents recorded](images/dashboard.webp)
+
+On a narrow screen, the navigation moves above the ledger. Swipe or scroll inside a wide table to see its other columns. [Phone view](images/mobile.webp)
 
 ## Follow a contribution
 
+| Start here | What to look for |
+| --- | --- |
+| Scrips | Pick an instrument to see how its opening position and trades contributed. |
+| Strategies | Find a strategy and follow its contribution down to trades. |
+| Signals | Inspect the fills associated with a trading signal. |
+| Fills | Find an individual buy or sell and check its quantity, prices and fee. |
+| Compare | Put two saved results side by side and look for changed positions or fills. |
+| Benchmark preview | Try another reference price for one fill. The reference price is the price against which you judge the actual trade. |
+
+You can read a saved result with a different calculator build. To verify replay or preview a reference price, supply the original calculator executable on a compatible operating system.
+
 A scrip is an instrument. Open its detail to see contributions from its strategies, signals, and individual fills. One fill is one completed buy or sell. The same P&L appears at several levels of detail. Adding these levels together would count trades more than once.
 
-![ACME detail with trades from the corrected snapshot](images/drilldown.png)
+Open a fill from the instrument detail. Use the return link above the heading or the browser’s Back button to return to that instrument. If several scrips share the same highest and lowest contribution, the overview reports the tie.
+
+![The corrected ACME sell fill with its price, reference price, fee and P&L components](images/drilldown.webp)
 
 - **Opening-position P&L** values the opening shares at the change in the mark [price used to value a position].
 - **Signal P&L** is signed fill quantity times closing mark minus reference price, with the price difference calculated first.
@@ -28,7 +45,7 @@ The two bundled ledgers describe the same synthetic period. With the original AC
 
 On Windows use `escript pnltrace capture --input examples/trades-corrected.tsv --kernel "$kernel" --store snapshots` after setting `$kernel` as in the quick start. Open comparison, select the original as the baseline and the correction as the second snapshot. Confirm that their reporting periods match. Capture time records when the program ran. It cannot tell you which trading period the ledger covers.
 
-![Side-by-side comparison of the original and corrected ACME snapshots](images/comparison.png)
+![Comparison of the original and corrected ACME snapshots with a 133-cent drop in explained P&L](images/comparison.webp)
 
 The correction changes the first buy, credits a five-cent rebate, and adds a hedge position and sell fill for ACME. Explained profit falls from 1,460 to 1,327 cents, a change of -133. The books fall from 1,460 to 1,340 cents, a change of -120. The residual therefore increases by 13 cents.
 
@@ -37,6 +54,8 @@ Compare position keys and fill IDs to locate added, removed and changed rows. Ch
 ## Try a different reference price
 
 In the benchmark preview, choose the original ACME fill and enter 10,010 cents in place of 10,000. The original calculator now assigns 450 cents to the signal and +30 cents to gross execution. The 50-cent change in one component offsets the change in the other. Explained P&L stays at 1,460 and the residual stays at zero. The preview is a hypothetical calculation using a temporary input. It creates no saved snapshot.
+
+![Saved and preview values showing 50 cents moving from signal to execution](images/benchmark.webp)
 
 ## What the data can support
 
@@ -48,3 +67,22 @@ In the benchmark preview, choose the original ACME fill and enter 10,010 cents i
 | Cost of unfilled orders | Order quantities, timestamps, cancels, actual fills, and a stated benchmark for the unfilled portion. |
 
 These metrics are omitted from the viewer. The comparison and waterfall describe supplied trades and prices. They cannot establish what caused a strategy to succeed.
+
+## How the viewer is built
+
+The viewer uses HTML, CSS and JavaScript bundled in the Elixir command. It uses fonts already on the computer. The navigation artwork is a small wireframe terrain rendered ahead of time. Its fine lines echo the rules on a printed ledger. The shape is decorative and contains no financial data. The viewer shows the still version when the browser requests reduced motion.
+
+The browser can reuse unchanged interface files after asking the viewer whether they have changed. Snapshot responses use `Cache-Control: no-store`. The page asks search engines to skip it. Its share image contains only the project name and artwork.
+
+If you edit the JavaScript or CSS, run these commands from the repository root with Node.js 22 and npm installed. Commit the readable source and its generated files together. Ordinary CLI builds use the copies already in the repository.
+
+```sh
+npm ci --prefix assets
+npm --prefix assets run build
+npm --prefix assets run check
+mix escript.build
+```
+
+Run `node --test test/viewer_browser.mjs` with Chrome installed to check drill-down navigation, keyboard focus and benchmark results. Set `PNLTRACE_BROWSER` to the Chrome executable if it is in a different location.
+
+To redraw the terrain and share image after editing the generator, use Go 1.23 or later and run `go -C tools/viewer-terrain run . ../../priv/viewer`. The viewer needs only the finished images. [Line drawing engine](https://github.com/fogleman/ln)

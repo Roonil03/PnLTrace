@@ -212,7 +212,7 @@ h1 {
 }
 
 .breadcrumbs { margin-bottom: 7px; }
-.breadcrumbs .breadcrumb { font-size: .85rem; min-height: 30px; }
+.breadcrumbs .breadcrumb { display: inline-flex; align-items: center; gap: 4px; font-size: .85rem; min-height: 30px; }
 
 .snapshot-bar {
   display: grid;
@@ -407,7 +407,7 @@ select:disabled { background: var(--wash); color: var(--muted); }
 .data-table thead th { background: var(--wash); color: #3b4c60; font-size: .75rem; font-weight: 720; vertical-align: middle; }
 .panel-header + .table-scroll thead th, .change-list > div .table-scroll thead th { border-top: 0; }
 .data-table tbody th { font-weight: 650; }
-.data-table tbody tr:nth-child(even) { background: #fafbfd; }
+.data-table tbody :where(tr:nth-child(even)) { background: #fafbfd; }
 .data-table tbody tr:focus-within, .data-table tbody tr:hover { background: #eef5f3; }
 .data-table .numeric { text-align: right; min-width: 80px; }
 .data-table td.numeric { font-weight: 620; }
@@ -431,7 +431,7 @@ select:disabled { background: var(--wash); color: var(--muted); }
 .table-empty .text-button { margin-inline-start: 7px; }
 
 .work-form { padding: 14px var(--unit); }
-.form-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.form-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 14px; }
 .form-check {
   display: flex;
   align-items: center;

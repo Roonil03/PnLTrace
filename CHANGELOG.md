@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Added a local snapshot viewer with a P&L waterfall, instrument and trade details, same-period comparisons, replay verification and a reference-price preview.
+- Reworked the viewer around a ruled ledger, with shared navigation, signed amounts and separate layouts for tracing fills and comparing captures.
 - Added instrument totals, fill counts, gross buy and sell values, and execution improvement in basis points. The corrected ACME example shows a fee rebate and a nonzero residual.
 
 ## [0.1.0] - 2026-12-03

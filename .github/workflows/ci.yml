@@ -26,6 +26,9 @@ jobs:
         run: |
           npm ci --prefix assets
           npm --prefix assets run check
+      - name: Test viewer navigation and focus in Chrome
+        if: runner.os == 'Linux'
+        run: node --test test/viewer_browser.mjs
       - name: Configure the C++ kernel
         run: cmake -S kernel -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build the C++ kernel

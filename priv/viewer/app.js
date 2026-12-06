@@ -37,13 +37,15 @@ const refreshError = document.querySelector("#refresh-error");
 const unitLabel = document.querySelector("#currency-unit");
 const pageTitle = document.querySelector("#page-title");
 const pageDescription = document.querySelector("#page-description");
+const metaDescription = document.querySelector('meta[name="description"]');
 const breadcrumbs = document.querySelector("#breadcrumbs");
 const loadingStatus = document.querySelector("#loading-status");
+// Only a random key enters browser history. Snapshot rows stay in this document.
+const historyRoutes = new Map();
 const state = {
   snapshots: [], snapshotId: "", snapshot: null, listing: false, loading: false, error: "",
   snapshotRequest: 0, snapshotController: null, verifying: false, verified: false,
-  replayError: "", refreshError: "", page: activePage(), detail: null, previewFill: "",
-  previewSource: null, drillContext: {}
+  replayError: "", refreshError: "", route: { page: activePage() }, previewFill: "", drillContext: {}
 };
 
 function activePage() {
@@ -203,7 +205,7 @@ async function refreshSnapshots() {
     state.listing = false;
     if (preferred && !preferred.error && preferred.id === state.snapshotId && (state.snapshot || state.loading)) {
       updateSnapshotBar();
-      if (state.page === "compare" && inventoryChanged) render();
+      if (state.route.page === "compare" && inventoryChanged) render();
       if (!state.loading) loadingStatus.textContent = "Snapshot list refreshed.";
     } else {
       await selectSnapshot(preferred?.id ?? "");
@@ -225,18 +227,26 @@ async function refreshSnapshots() {
   }
 }
 
-async function selectSnapshot(id) {
+async function selectSnapshot(id, retry = null) {
+  const retryFocused = retry && document.activeElement === retry;
   state.snapshotController?.abort();
   const controller = new AbortController();
   const requestId = ++state.snapshotRequest;
+  historyRoutes.clear();
+  state.route = recordRoute({ page: state.route.page }, true);
   Object.assign(state, {
     snapshotId: id, snapshot: null, error: "", loading: Boolean(id), verifying: false,
-    verified: false, replayError: "", detail: null, previewFill: "", previewSource: null,
-    snapshotController: id ? controller : null, drillContext: {}
+    verified: false, replayError: "", snapshotController: id ? controller : null,
+    previewFill: "", drillContext: {}
   });
   updateSnapshotBar();
   render();
   if (!id) return;
+  const pendingFocus = retryFocused ? view.querySelector(".loading-label") : null;
+  if (pendingFocus) {
+    pendingFocus.tabIndex = -1;
+    pendingFocus.focus({ preventScroll: true });
+  }
 
   try {
     const snapshot = await request(snapshotPath(id), undefined, controller.signal);
@@ -249,11 +259,13 @@ async function selectSnapshot(id) {
       state.loading = false;
       state.snapshotController = null;
       updateSnapshotBar();
-      if (state.page === "compare" && state.snapshots.some(entry => !entry.error)) {
+      if (state.route.page === "compare" && state.snapshots.some(entry => !entry.error)) {
         loadingStatus.textContent = state.snapshot ? "Snapshot opened." : state.error;
       } else {
+        const restoreFocus = pendingFocus && document.activeElement === pendingFocus;
         render();
         if (state.snapshot) loadingStatus.textContent = "Snapshot opened.";
+        if (restoreFocus) focusSection(state.snapshot ? pageTitle : view.querySelector("[data-retry-snapshot]"));
       }
     }
   }
@@ -283,15 +295,35 @@ async function verifyReplay() {
   }
 }
 
-function go(page, detail = null) {
-  const returning = state.page === page && !detail && state.detail;
-  state.detail = detail;
-  if (state.page === page) {
-    render();
-    focusSection(returning ? view.querySelector("[data-return-focus]") : null);
-  } else {
-    location.hash = page;
-  }
+function recordRoute(route, replace = false) {
+  const key = crypto.randomUUID();
+  historyRoutes.set(key, route);
+  if (replace) history.replaceState(key, "");
+  else history.pushState(key, "", `#${route.page}`);
+  return route;
+}
+
+function go(page, { row, backLabel, returnFocus, previewFill } = {}) {
+  const previous = state.route;
+  previous.returnFocus = returnFocus;
+  state.route = recordRoute({ page, row, previous, backLabel, previewFill });
+  render();
+  focusSection();
+}
+
+function restoreRoute() {
+  const page = activePage();
+  const saved = historyRoutes.get(history.state);
+  const route = saved?.page === page ? saved : recordRoute({ page }, true);
+  if (route === state.route) return;
+  const returning = state.route.previous === route;
+  state.route = route;
+  render();
+  focusSection(returning ? view.querySelector("[data-return-focus]") : null);
+}
+
+function isPlainClick(event) {
+  return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 }
 
 function focusSection(target = null) {
@@ -329,54 +361,59 @@ function panel(title, description = "") {
 }
 
 function updateHeading() {
-  const [title, description] = pages[state.page];
-  const detail = state.detail?.page === state.page ? state.detail : null;
-  const config = drill[state.page];
-  document.title = `${title} · PnLTrace`;
-  pageTitle.replaceChildren(...(detail ?
-    [`${config.label} `, identifier(detail.row[config.key])] : [title]));
-  pageDescription.hidden = Boolean(detail);
-  pageDescription.textContent = detail ? "" : description;
+  const { page, row, previous, backLabel } = state.route;
+  const [title, description] = pages[page];
+  const config = drill[page];
+  document.title = `${row ? `${config.label} detail` : title} · PnLTrace`;
+  metaDescription.content = description;
+  pageTitle.replaceChildren(...(row ? [`${config.label} `, identifier(row[config.key])] : [title]));
+  pageDescription.hidden = Boolean(row);
+  pageDescription.textContent = row ? "" : description;
   breadcrumbs.replaceChildren();
-  if (detail) {
-    breadcrumbs.append(action(`‹ All ${title.toLowerCase()}`, () => go(state.page), "text-button breadcrumb"));
-  } else if (state.page === "benchmark" && state.previewSource) {
-    breadcrumbs.append(action("‹ Fill details", () => go("fills", {
-      page: "fills", row: state.previewSource
-    }), "text-button breadcrumb"));
+  if (backLabel) {
+    const link = el("a", "text-button breadcrumb", decorativeText("‹ "), backLabel);
+    link.href = `#${previous.page}`;
+    link.addEventListener("click", event => {
+      if (!isPlainClick(event)) return;
+      event.preventDefault();
+      history.back();
+    });
+    breadcrumbs.append(link);
   }
   breadcrumbs.hidden = breadcrumbs.childElementCount === 0;
 }
 
 function render() {
+  const { page } = state.route;
   updateHeading();
-  unitLabel.hidden = !state.snapshot || state.page === "compare";
+  unitLabel.hidden = !state.snapshot || page === "compare";
   const currency = currencyOf(state.snapshot);
   unitLabel.textContent = currency ? `Amounts in ${currency}` : "Amounts in cents";
   document.querySelectorAll(".view-nav a").forEach(link => {
-    if (link.hash === `#${state.page}`) link.setAttribute("aria-current", "page");
+    if (link.hash === `#${page}`) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
   const pending = state.loading || (state.listing && !state.snapshot);
-  const showComparison = state.page === "compare" && state.snapshots.some(entry => !entry.error);
+  const showComparison = page === "compare" && state.snapshots.some(entry => !entry.error);
   view.setAttribute("aria-busy", String(pending && !showComparison));
   const label = state.loading ? "Opening snapshot…" : "Loading snapshots…";
   loadingStatus.textContent = pending ? label : "";
   if (showComparison) {
     view.replaceChildren(compareView());
   } else if (pending) {
-    view.replaceChildren(loadingLayout(label, state.page === "overview"));
+    view.replaceChildren(loadingLayout(label, page === "overview"));
   } else if (!state.snapshot) {
-    const retry = state.snapshotId ? action("Retry opening snapshot", () => selectSnapshot(state.snapshotId)) :
-      action("Refresh snapshots", refreshSnapshots);
+    const retry = state.snapshotId ? action("Retry opening snapshot", event =>
+      selectSnapshot(state.snapshotId, event.currentTarget)) : action("Refresh snapshots", refreshSnapshots);
+    if (state.snapshotId) retry.dataset.retrySnapshot = "";
     view.replaceChildren(state.error ? emptyState("Snapshot unavailable", state.error, retry, true) :
       emptyState("No saved snapshots", "Capture a ledger with the PnLTrace CLI, then refresh the snapshot list.", retry));
-  } else if (state.page === "overview") {
+  } else if (page === "overview") {
     view.replaceChildren(overview(state.snapshot));
-  } else if (state.page === "benchmark") {
+  } else if (page === "benchmark") {
     view.replaceChildren(benchmarkView(state.snapshot));
   } else {
-    view.replaceChildren(drillView(state.page, state.snapshot));
+    view.replaceChildren(drillView(page, state.snapshot));
   }
 }
 
@@ -387,14 +424,8 @@ document.querySelector(".skip-link").addEventListener("click", event => {
   event.preventDefault();
   focusSection();
 });
-window.addEventListener("hashchange", () => {
-  if (location.hash && !Object.hasOwn(pages, location.hash.slice(1))) return;
-  if (state.page === "benchmark") state.previewSource = null;
-  state.page = activePage();
-  if (state.detail?.page !== state.page) state.detail = null;
-  render();
-  focusSection();
-});
+window.addEventListener("popstate", restoreRoute);
+window.addEventListener("hashchange", restoreRoute);
 
 function overview(snapshot) {
   const summary = snapshot.summary;
@@ -414,16 +445,22 @@ function overview(snapshot) {
     "Positive execution bps indicates improvement versus the reference prices of eligible fills."));
   const ranked = panel("Scrip contributions");
   const extremes = el("dl", "stat-grid rank-grid");
-  const { best_scrip: best, worst_scrip: worst } = summary;
-  const ranks = best && worst && best.instrument === worst.instrument ?
-    [["Only scrip", best]] : [["Best explained P&L", best], ["Worst explained P&L", worst]];
-  for (const [label, row] of ranks) {
-    const definition = el("dd", "");
-    if (row) {
-      const link = rowAction(row.instrument, () => go("scrips", { page: "scrips", row }));
-      definition.append(link, amount(row.explained_pnl, currency, true));
-    } else definition.append(el("span", "muted", "Unavailable"));
-    extremes.append(el("div", "", el("dt", "", label), definition));
+  const { by_scrip: scrips, best_scrip: best, worst_scrip: worst } = summary;
+  if (scrips.length > 1 && best.explained_pnl === worst.explained_pnl) {
+    extremes.append(el("div", "", el("dt", "", `All ${counts.format(scrips.length)} scrips tied`),
+      el("dd", "", amount(best.explained_pnl, currency, true))));
+  } else {
+    const ranks = scrips.length === 1 ? [["Only scrip", best]] :
+      [["Best explained P&L", best], ["Worst explained P&L", worst]];
+    for (const [label, row] of ranks) {
+      const definition = el("dd", "");
+      if (row) {
+        const link = rowAction(row.instrument, () => go("scrips", { row, backLabel: "Overview", returnFocus: row }));
+        if (state.route.returnFocus === row) link.dataset.returnFocus = "";
+        definition.append(link, amount(row.explained_pnl, currency, true));
+      } else definition.append(el("span", "muted", "Unavailable"));
+      extremes.append(el("div", "", el("dt", "", label), definition));
+    }
   }
   ranked.append(extremes);
 
@@ -551,20 +588,20 @@ const drill = {
 function drillView(page, snapshot) {
   const config = drill[page];
   const currency = currencyOf(snapshot);
-  if (state.detail) return drillDetail(page, config, state.detail.row, snapshot, currency);
+  const { row, returnFocus } = state.route;
+  if (row) return drillDetail(page, config, row, snapshot, currency);
 
   const rows = snapshot.summary[config.source] ?? snapshot.result[config.source];
   const columns = page === "fills" ? ["fill_id", "instrument", "strategy", "signal", "quantity",
     "fill_price", "reference_price", "execution_pnl", "fees", "explained_pnl"] :
     [config.key, ...(page === "signals" ? ["strategy"] : []), ...components];
-  const context = state.drillContext[page] ??= { query: "", page: 0, row: null };
-  const open = row => {
-    context.row = row;
-    go(page, { page, row });
-  };
+  const context = state.route.table ??= { ...state.drillContext[page] };
+  state.drillContext[page] = context;
+  const open = row => go(page, { row, backLabel: `All ${config.title.toLowerCase()}`, returnFocus: row });
   const list = el("section", "panel");
   list.append(rowList(rows, columns, currency, {
-    label: config.title, context, open, empty: `This snapshot has no ${config.title.toLowerCase()}.`
+    label: config.title, context, searchable: true, returnRow: returnFocus, open,
+    empty: `This snapshot has no ${config.title.toLowerCase()}.`
   }));
   return list;
 }
@@ -577,11 +614,10 @@ function drillDetail(page, config, row, snapshot, currency) {
   attribution.append(detailsList(components.map(field => [field, values[field]]), currency));
 
   if (page === "fills") {
-    const preview = action("Preview benchmark", () => {
-      state.previewFill = key;
-      state.previewSource = row;
-      go("benchmark");
-    }, "button button-primary");
+    const preview = action("Preview benchmark", () => go("benchmark", {
+      backLabel: "Fill details", returnFocus: "preview", previewFill: key
+    }), "button button-primary");
+    if (state.route.returnFocus === "preview") preview.dataset.returnFocus = "";
     content.append(el("div", "detail-heading", preview));
     const inputs = ["instrument", "strategy", "signal", "quantity", "fill_price", "reference_price", "fees"];
     const trade = panel("Fill details");
@@ -604,12 +640,16 @@ function drillDetail(page, config, row, snapshot, currency) {
   const positionColumns = ["instrument", "strategy", "signal", "opening_quantity", "closing_quantity",
     "opening_mark", "closing_mark", ...components];
   positions.append(rowList(snapshot.result.positions.filter(match), positionColumns, currency, {
-    label: "Positions", empty: "No positions in this group."
+    label: "Positions", context: state.route.positions ??= {}, empty: "No positions in this group."
   }));
   const fills = panel("Fills");
   fills.append(rowList(snapshot.result.fills.filter(match),
     ["fill_id", "instrument", "strategy", "signal", "quantity", "fill_price", "reference_price", "explained_pnl"],
-    currency, { label: "Fills", open: fill => go("fills", { page: "fills", row: fill }), empty: "No fills in this group." }));
+    currency, {
+      label: "Fills", context: state.route.fills ??= {}, returnRow: state.route.returnFocus,
+      open: fill => go("fills", { row: fill, backLabel: `${config.label} details`, returnFocus: fill }),
+      empty: "No fills in this group."
+    }));
   content.append(positions, fills);
   return content;
 }
@@ -619,17 +659,17 @@ function detailsList(entries, currency) {
     el("dt", "", fields[field]), el("dd", "", fieldValue(field, value, currency)))));
 }
 
-function rowList(rows, columns, currency, { label, context, open, empty }) {
+function rowList(rows, columns, currency, { label, context = {}, searchable, returnRow, open, empty }) {
   const result = el("div", "");
   const data = el("div", "");
   const keys = columns.filter(field => textFields.includes(field));
   const total = el("p", "table-total");
   let input;
-  if (context && rows.length) {
+  if (searchable && rows.length) {
     input = el("input", "");
     input.type = "search";
     input.id = "filter-rows";
-    input.value = context.query;
+    input.value = context.query ?? "";
     input.autocomplete = "off";
     total.setAttribute("role", "status");
     result.append(el("div", "table-toolbar", labeledInput(`Filter ${label.toLowerCase()}`, input), total));
@@ -641,9 +681,9 @@ function rowList(rows, columns, currency, { label, context, open, empty }) {
     const query = input?.value.trim().toLowerCase();
     const filtered = query ? rows.filter(row => keys.some(key =>
       escapeDirectionControls(row[key]).toLowerCase().includes(query))) : rows;
-    if (context) {
-      context.query = input?.value ?? "";
-      context.page = page;
+    context.page = page;
+    if (input) {
+      context.query = input.value;
       total.textContent = query ? `${counts.format(filtered.length)} of ${counts.format(rows.length)} rows` :
         `${counts.format(rows.length)} ${rows.length === 1 ? "row" : "rows"}`;
     }
@@ -661,14 +701,14 @@ function rowList(rows, columns, currency, { label, context, open, empty }) {
     data.replaceChildren(pagedTable(filtered, display, row => columns.map((field, index) => {
       if (index === 0 && open) {
         const link = rowAction(row[field], () => open(row));
-        if (row === context?.row) link.dataset.returnFocus = "";
+        if (row === returnRow) link.dataset.returnFocus = "";
         return link;
       }
       const value = row[field] ?? row.components?.[field];
       return fieldValue(field, value, currency);
     }), label, page, update));
   }
-  update(context?.page ?? 0);
+  update(context.page ?? 0);
   return result;
 }
 
@@ -852,7 +892,7 @@ function comparisonOutput({ left, right, comparison }) {
     checks.open = true;
     totals.querySelector(".comparison-context").append(checks);
   }
-  totals.append(movementTable(rows, ["Baseline", "Comparison"], leftCurrency, rightCurrency, deltaCurrency));
+  totals.append(movementTable(rows, ["Baseline", "Comparison", "Change"], leftCurrency, rightCurrency, deltaCurrency));
   return el("div", "", totals,
     changePanel("Position changes", comparison.positions, false, leftCurrency, rightCurrency, deltaCurrency),
     changePanel("Fill changes", comparison.fills, true, leftCurrency, rightCurrency, deltaCurrency));
@@ -868,7 +908,7 @@ function monetaryDelta(value, currency) {
 
 function movementTable(entries, titles, leftCurrency, rightCurrency, deltaCurrency = leftCurrency) {
   const units = [leftCurrency || "¢", rightCurrency || "¢", deltaCurrency === null ? "" : deltaCurrency || "¢"];
-  const columns = [{ title: "Component" }, ...[...titles, "Change"].map((title, index) => ({
+  const columns = [{ title: "Component" }, ...titles.map((title, index) => ({
     title: units[index] ? `${title} (${units[index]})` : title, numeric: true
   }))];
   const rows = entries.map(([label, movement, emphasis]) => {
@@ -922,6 +962,7 @@ function changePanel(title, groups, fills, leftCurrency, rightCurrency, deltaCur
 
 function benchmarkView(snapshot) {
   const currency = currencyOf(snapshot);
+  const route = state.route;
   if (!snapshot.result.fills.length) return emptyState("No fills to preview",
     "Choose a snapshot with at least one fill.");
 
@@ -933,7 +974,8 @@ function benchmarkView(snapshot) {
     option.value = row.fill_id;
     fill.append(option);
   }
-  if (byId.has(state.previewFill)) fill.value = state.previewFill;
+  const preferredFill = route.previewFill ?? state.previewFill;
+  if (byId.has(preferredFill)) fill.value = preferredFill;
   const reference = el("input", "");
   reference.id = "benchmark-price";
   reference.type = "text";
@@ -960,7 +1002,7 @@ function benchmarkView(snapshot) {
   }
   function updatePrice() {
     reset();
-    state.previewFill = fill.value;
+    route.previewFill = state.previewFill = fill.value;
     const original = byId.get(fill.value).reference_price;
     reference.value = original;
     help.textContent = `Saved reference price ${formatAmount(original, currency)}. Enter whole, nonnegative cents.`;
@@ -998,7 +1040,7 @@ function benchmarkView(snapshot) {
         ["Explained P&L", movements.explained_pnl, true], ["Residual", movements.residual, true],
         ["Recorded P&L", movements.recorded_pnl, true]
       ];
-      preview.append(movementTable(rows, ["Saved", "Preview"], currency, currency));
+      preview.append(movementTable(rows, ["Saved", "Preview", "Preview minus saved"], currency, currency));
       output.replaceChildren(el("p", "notice success", "Explained P&L and the residual stayed the same."), preview);
       focusResult(output, submit);
     } catch (error) {
@@ -1015,9 +1057,13 @@ function benchmarkView(snapshot) {
   return el("div", "", el("section", "panel", form), output);
 }
 
-document.querySelector(".view-nav").addEventListener("click", event => {
-  const link = event.target.closest("a");
-  if (link?.hash === `#${state.page}` && state.detail) go(state.page);
+document.querySelector(".rail").addEventListener("click", event => {
+  const link = event.target.closest(".view-nav a, .wordmark");
+  if (!link || !isPlainClick(event)) return;
+  event.preventDefault();
+  const page = link.hash.slice(1);
+  if (page !== state.route.page || state.route.row || state.route.backLabel) go(page);
 });
 
+recordRoute(state.route, true);
 refreshSnapshots();

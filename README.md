@@ -25,7 +25,7 @@ escript pnltrace viewer --store snapshots --kernel "$kernel"
 
 Select the ACME snapshot. Opening holdings contribute +1,000 cents ($10.00), the signal +500 cents ($5.00), gross execution -20 cents (-$0.20), and the fee -20 cents (-$0.20). Both explained and recorded profit are 1,460 cents ($14.60). The residual is zero. These dollar equivalents illustrate the example. Version 1 ledgers do not identify a currency. Select **Verify Replay** to rerun the original calculator and check its output byte for byte.
 
-[Viewer walkthrough, comparison, screenshots and metric definitions](docs/viewer.md)
+In **Overview**, read recorded and explained P&L alongside the residual. Open **Scrips** to follow an instrument down to its fills. **Compare** shows how two captures for the same period differ. [Viewer walkthrough and screenshots](docs/viewer.md)
 
 ## Try the sample with Docker
 
