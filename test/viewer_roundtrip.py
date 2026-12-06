@@ -22,6 +22,7 @@ def request(base, path, payload=None):
 
 def main():
     cli = Path("pnltrace").resolve()
+    viewer = Path("priv/viewer")
     kernel = Path(os.environ.get("PNLTRACE_KERNEL") or (
         "build/Release/pnltrace-kernel.exe" if os.name == "nt" else "build/pnltrace-kernel"
     )).resolve()
@@ -41,7 +42,10 @@ def main():
             threading.Thread(target=lambda: ready.put(server.stdout.readline()), daemon=True).start()
             base = re.search(r"http://127[.]0[.]0[.]1:[0-9]+/", ready.get(timeout=45))[0]
             assert b"<html" in request(base, "").lower()
-            assert request(base, "app.js") and request(base, "app.css")
+            for asset in ("app.js", "app.css"):
+                assert request(base, asset) == (viewer / "dist" / asset).read_bytes()
+            for asset in ("terrain.svg", "share.png"):
+                assert request(base, asset) == (viewer / asset).read_bytes()
             assert len(request(base, "api/snapshots")["snapshots"]) == 2
             route = "api/snapshots/" + ids[0]
             sample = request(base, route)["result"]

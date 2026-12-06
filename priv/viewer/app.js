@@ -1,6 +1,14 @@
 "use strict";
 
-const views = ["overview", "scrips", "strategies", "signals", "fills", "compare", "benchmark"];
+const pages = {
+  overview: ["P&L overview", "Reconcile the ledger and trace contributions to individual fills."],
+  scrips: ["Scrips", "Trace contributions by instrument."],
+  strategies: ["Strategies", "Review strategy totals, then inspect the positions and fills behind them."],
+  signals: ["Signals", "Inspect the contribution of each signal within its strategy."],
+  fills: ["Fills", "Trace execution, fees and signal P&L to individual trades."],
+  compare: ["Compare snapshots", "Track changes in P&L, positions and fills across two captures."],
+  benchmark: ["Benchmark preview", "Test how a different reference price shifts signal and execution P&L."]
+};
 const counts = new Intl.NumberFormat("en-US");
 const captureDate = new Intl.DateTimeFormat("en-GB", {
   dateStyle: "medium", timeStyle: "short", timeZone: "UTC"
@@ -10,7 +18,7 @@ const fields = {
   opening_quantity: "Opening quantity", closing_quantity: "Closing quantity", quantity: "Signed quantity",
   opening_mark: "Opening mark", closing_mark: "Closing mark", fill_price: "Fill price",
   reference_price: "Reference price", position_pnl: "Opening positions", signal_pnl: "Signal P&L",
-  execution_pnl: "Gross execution", fees: "Fees", net_execution_pnl: "Net execution",
+  execution_pnl: "Gross execution", fees: "Signed fees", net_execution_pnl: "Net execution",
   explained_pnl: "Explained P&L", recorded_pnl: "Recorded P&L", residual: "Residual",
   fill_count: "Fills", gross_buy_value: "Gross buy value", gross_sell_value: "Gross sell value",
   execution_bps: "Execution bps"
@@ -25,16 +33,22 @@ const refresh = document.querySelector("#refresh");
 const verify = document.querySelector("#verify");
 const replayStatus = document.querySelector("#replay-status");
 const replayError = document.querySelector("#replay-error");
+const refreshError = document.querySelector("#refresh-error");
 const unitLabel = document.querySelector("#currency-unit");
+const pageTitle = document.querySelector("#page-title");
+const pageDescription = document.querySelector("#page-description");
+const breadcrumbs = document.querySelector("#breadcrumbs");
+const loadingStatus = document.querySelector("#loading-status");
 const state = {
   snapshots: [], snapshotId: "", snapshot: null, listing: false, loading: false, error: "",
-  listRequest: 0, snapshotRequest: 0, verifying: false, verified: false, replayError: "",
-  page: activePage(), detail: null, previewFill: ""
+  snapshotRequest: 0, snapshotController: null, verifying: false, verified: false,
+  replayError: "", refreshError: "", page: activePage(), detail: null, previewFill: "",
+  previewSource: null, drillContext: {}
 };
 
 function activePage() {
   const name = location.hash.slice(1);
-  return views.includes(name) ? name : "overview";
+  return Object.hasOwn(pages, name) ? name : "overview";
 }
 
 function el(tag, className = "", ...children) {
@@ -133,8 +147,8 @@ function snapshotOption(snapshot) {
   return option;
 }
 
-async function request(path, body) {
-  const response = await fetch(path, body === undefined ? {} : {
+async function request(path, body, signal) {
+  const response = await fetch(path, body === undefined ? { signal } : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
   });
   const data = await response.json();
@@ -149,28 +163,36 @@ function snapshotPath(id) {
 function updateSnapshotBar() {
   const { snapshot, loading, listing, verifying, verified } = state;
   refresh.disabled = listing;
-  verify.disabled = !snapshot || loading || verifying;
+  refresh.title = listing ? "Refreshing snapshots…" : "Refresh snapshots";
+  verify.disabled = !snapshot || loading;
+  verify.setAttribute("aria-disabled", String(verifying));
   verify.textContent = verifying ? "Verifying…" : "Verify Replay";
-  replayStatus.hidden = !verified;
-  replayStatus.textContent = verified ? "✓ Replay verified" : "";
+  const status = verifying ? "Checking the saved result against the original calculator." :
+    verified ? "✓ Replay verified" : "";
+  if (replayStatus.textContent !== status) replayStatus.textContent = status;
   replayError.hidden = !state.replayError;
   replayError.textContent = state.replayError;
+  refreshError.hidden = !state.refreshError;
+  refreshError.textContent = state.refreshError;
   snapshotMeta.hidden = !snapshot;
   if (snapshot) {
-    snapshotMeta.textContent = `Calculator v${snapshot.metadata.calculation_version} · ${snapshot.metadata.snapshot_id}`;
+    const { calculation_version: version, snapshot_id: id } = snapshot.metadata;
+    snapshotMeta.replaceChildren(`Calculator v${version} · `, el("code", "", id));
   }
-  unitLabel.textContent = currencyOf(snapshot) ? `Amounts in ${currencyOf(snapshot)}` : "Amounts in cents";
 }
 
 async function refreshSnapshots() {
-  const requestId = ++state.listRequest;
+  if (state.listing) return;
   state.listing = true;
-  state.error = "";
+  state.refreshError = "";
+  if (!state.snapshot && !state.snapshots.length) render();
+  else loadingStatus.textContent = "Refreshing the snapshot list.";
   updateSnapshotBar();
-  render();
   try {
     const { snapshots } = await request("/api/snapshots");
-    if (requestId !== state.listRequest) return;
+    const inventoryChanged = snapshots.length !== state.snapshots.length ||
+      snapshots.some((entry, index) => entry.id !== state.snapshots[index].id ||
+        entry.error !== state.snapshots[index].error);
     state.snapshots = snapshots;
     const current = snapshots.find(entry => entry.id === state.snapshotId);
     const preferred = current ?? snapshots.find(entry => !entry.error) ?? snapshots[0];
@@ -179,32 +201,45 @@ async function refreshSnapshots() {
     else snapshotSelect.append(el("option", "", "No saved snapshots"));
     snapshotSelect.disabled = !preferred;
     state.listing = false;
-    await selectSnapshot(preferred?.id ?? "");
+    if (preferred && !preferred.error && preferred.id === state.snapshotId && (state.snapshot || state.loading)) {
+      updateSnapshotBar();
+      if (state.page === "compare" && inventoryChanged) render();
+      if (!state.loading) loadingStatus.textContent = "Snapshot list refreshed.";
+    } else {
+      await selectSnapshot(preferred?.id ?? "");
+    }
   } catch (error) {
-    if (requestId !== state.listRequest) return;
-    state.snapshots = [];
-    snapshotSelect.replaceChildren(el("option", "", "Snapshots unavailable"));
-    snapshotSelect.disabled = true;
     state.listing = false;
-    state.snapshot = null;
-    state.error = "Could not list snapshots. Check the viewer’s snapshot store and refresh. " + escapeDirectionControls(error.message);
+    const message = "Could not list snapshots. Check the viewer’s snapshot store and refresh. " +
+      escapeDirectionControls(error.message);
+    if (state.snapshots.length) {
+      state.refreshError = message;
+      loadingStatus.textContent = "";
+    } else {
+      snapshotSelect.replaceChildren(el("option", "", "Snapshots unavailable"));
+      snapshotSelect.disabled = true;
+      state.error = message;
+      render();
+    }
     updateSnapshotBar();
-    render();
   }
 }
 
 async function selectSnapshot(id) {
+  state.snapshotController?.abort();
+  const controller = new AbortController();
   const requestId = ++state.snapshotRequest;
   Object.assign(state, {
     snapshotId: id, snapshot: null, error: "", loading: Boolean(id), verifying: false,
-    verified: false, replayError: "", detail: null, previewFill: ""
+    verified: false, replayError: "", detail: null, previewFill: "", previewSource: null,
+    snapshotController: id ? controller : null, drillContext: {}
   });
   updateSnapshotBar();
   render();
   if (!id) return;
 
   try {
-    const snapshot = await request(snapshotPath(id));
+    const snapshot = await request(snapshotPath(id), undefined, controller.signal);
     if (requestId === state.snapshotRequest) state.snapshot = snapshot;
   } catch (error) {
     if (requestId !== state.snapshotRequest) return;
@@ -212,13 +247,20 @@ async function selectSnapshot(id) {
   } finally {
     if (requestId === state.snapshotRequest) {
       state.loading = false;
+      state.snapshotController = null;
       updateSnapshotBar();
-      render();
+      if (state.page === "compare" && state.snapshots.some(entry => !entry.error)) {
+        loadingStatus.textContent = state.snapshot ? "Snapshot opened." : state.error;
+      } else {
+        render();
+        if (state.snapshot) loadingStatus.textContent = "Snapshot opened.";
+      }
     }
   }
 }
 
 async function verifyReplay() {
+  if (!state.snapshot || state.verifying) return;
   const requestId = state.snapshotRequest;
   const id = state.snapshotId;
   state.replayError = "";
@@ -242,29 +284,42 @@ async function verifyReplay() {
 }
 
 function go(page, detail = null) {
+  const returning = state.page === page && !detail && state.detail;
   state.detail = detail;
   if (state.page === page) {
     render();
-    focusSection();
+    focusSection(returning ? view.querySelector("[data-return-focus]") : null);
   } else {
     location.hash = page;
   }
 }
 
-function focusSection() {
-  const heading = view.querySelector("h2");
-  if (heading) {
-    heading.tabIndex = -1;
-    heading.focus({ preventScroll: true });
-    heading.scrollIntoView({ block: "nearest" });
-  }
+function focusSection(target = null) {
+  const destination = target ?? pageTitle;
+  destination.focus({ preventScroll: true });
+  destination.scrollIntoView({ block: "nearest" });
 }
 
-function emptyState(title, description = "", role = "") {
-  const panel = el("section", "panel empty-state", el("h2", "", title));
+function emptyState(title, description, retry = null, isError = false) {
+  const panel = el("section", `panel empty-state${isError ? " error-state" : ""}`, el("h2", "", title));
   if (description) panel.append(el("p", "", description));
-  if (role) panel.setAttribute("role", role);
+  if (retry) panel.append(retry);
+  if (isError) panel.setAttribute("role", "alert");
   return panel;
+}
+
+function loadingLayout(label, summary = false) {
+  const section = el("section", "loading-layout", el("p", "loading-label", label));
+  if (summary) {
+    const metrics = el("div", "skeleton skeleton-summary",
+      el("div"), el("div"), el("div"));
+    metrics.setAttribute("aria-hidden", "true");
+    section.append(metrics);
+  }
+  const sheet = el("div", "skeleton skeleton-sheet");
+  sheet.setAttribute("aria-hidden", "true");
+  section.append(sheet);
+  return section;
 }
 
 function panel(title, description = "") {
@@ -273,20 +328,49 @@ function panel(title, description = "") {
   return el("section", "panel", heading);
 }
 
+function updateHeading() {
+  const [title, description] = pages[state.page];
+  const detail = state.detail?.page === state.page ? state.detail : null;
+  const config = drill[state.page];
+  document.title = `${title} · PnLTrace`;
+  pageTitle.replaceChildren(...(detail ?
+    [`${config.label} `, identifier(detail.row[config.key])] : [title]));
+  pageDescription.hidden = Boolean(detail);
+  pageDescription.textContent = detail ? "" : description;
+  breadcrumbs.replaceChildren();
+  if (detail) {
+    breadcrumbs.append(action(`‹ All ${title.toLowerCase()}`, () => go(state.page), "text-button breadcrumb"));
+  } else if (state.page === "benchmark" && state.previewSource) {
+    breadcrumbs.append(action("‹ Fill details", () => go("fills", {
+      page: "fills", row: state.previewSource
+    }), "text-button breadcrumb"));
+  }
+  breadcrumbs.hidden = breadcrumbs.childElementCount === 0;
+}
+
 function render() {
+  updateHeading();
   unitLabel.hidden = !state.snapshot || state.page === "compare";
+  const currency = currencyOf(state.snapshot);
+  unitLabel.textContent = currency ? `Amounts in ${currency}` : "Amounts in cents";
   document.querySelectorAll(".view-nav a").forEach(link => {
     if (link.hash === `#${state.page}`) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
-  view.setAttribute("aria-busy", String(state.listing || state.loading));
-  if (state.loading || (state.listing && !state.snapshot)) {
-    view.replaceChildren(emptyState(state.loading ? "Opening snapshot" : "Loading snapshots", "", "status"));
-  } else if (state.page === "compare" && state.snapshots.some(entry => !entry.error)) {
+  const pending = state.loading || (state.listing && !state.snapshot);
+  const showComparison = state.page === "compare" && state.snapshots.some(entry => !entry.error);
+  view.setAttribute("aria-busy", String(pending && !showComparison));
+  const label = state.loading ? "Opening snapshot…" : "Loading snapshots…";
+  loadingStatus.textContent = pending ? label : "";
+  if (showComparison) {
     view.replaceChildren(compareView());
+  } else if (pending) {
+    view.replaceChildren(loadingLayout(label, state.page === "overview"));
   } else if (!state.snapshot) {
-    view.replaceChildren(state.error ? emptyState("Snapshot unavailable", state.error, "alert") :
-      emptyState("No saved snapshots", "Capture a ledger with the PnLTrace CLI, then refresh the snapshot list."));
+    const retry = state.snapshotId ? action("Retry opening snapshot", () => selectSnapshot(state.snapshotId)) :
+      action("Refresh snapshots", refreshSnapshots);
+    view.replaceChildren(state.error ? emptyState("Snapshot unavailable", state.error, retry, true) :
+      emptyState("No saved snapshots", "Capture a ledger with the PnLTrace CLI, then refresh the snapshot list.", retry));
   } else if (state.page === "overview") {
     view.replaceChildren(overview(state.snapshot));
   } else if (state.page === "benchmark") {
@@ -299,7 +383,13 @@ function render() {
 snapshotSelect.addEventListener("change", () => selectSnapshot(snapshotSelect.value));
 refresh.addEventListener("click", refreshSnapshots);
 verify.addEventListener("click", verifyReplay);
+document.querySelector(".skip-link").addEventListener("click", event => {
+  event.preventDefault();
+  focusSection();
+});
 window.addEventListener("hashchange", () => {
+  if (location.hash && !Object.hasOwn(pages, location.hash.slice(1))) return;
+  if (state.page === "benchmark") state.previewSource = null;
   state.page = activePage();
   if (state.detail?.page !== state.page) state.detail = null;
   render();
@@ -311,20 +401,26 @@ function overview(snapshot) {
   const currency = currencyOf(snapshot);
   const reconciled = BigInt(summary.residual) === 0n;
   const cards = el("div", "metric-grid",
-    metric("Recorded P&L", summary.recorded_pnl, "From the ledger", currency, "recorded"),
-    metric("Explained P&L", summary.explained_pnl, "Sum of attributed components", currency),
-    metric("Residual", summary.residual, reconciled ? "Fully reconciled" : "Unexplained difference",
-      currency, reconciled ? "" : "residual-open"));
+    metric("Recorded P&L", summary.recorded_pnl, currency, "recorded",
+      el("p", "metric-note", "From the ledger")),
+    metric("Explained P&L", summary.explained_pnl, currency, "",
+      el("p", "metric-note", "Sum of attributable components")),
+    metric("Residual", summary.residual, currency, reconciled ? "" : "residual-open",
+      el("p", reconciled ? "metric-note ok" : "metric-note warning",
+        decorativeText(reconciled ? "✓" : "!"), reconciled ? "Fully reconciled" : "Unexplained difference")));
 
   const trading = panel("Trading activity");
   trading.append(statGrid(summary, currency), el("p", "panel-footnote",
     "Positive execution bps indicates improvement versus the reference prices of eligible fills."));
   const ranked = panel("Scrip contributions");
   const extremes = el("dl", "stat-grid rank-grid");
-  for (const [label, row] of [["Best", summary.best_scrip], ["Worst", summary.worst_scrip]]) {
+  const { best_scrip: best, worst_scrip: worst } = summary;
+  const ranks = best && worst && best.instrument === worst.instrument ?
+    [["Only scrip", best]] : [["Best explained P&L", best], ["Worst explained P&L", worst]];
+  for (const [label, row] of ranks) {
     const definition = el("dd", "");
     if (row) {
-      const link = action(identifier(row.instrument), () => go("scrips", { page: "scrips", row }), "text-button");
+      const link = rowAction(row.instrument, () => go("scrips", { page: "scrips", row }));
       definition.append(link, amount(row.explained_pnl, currency, true));
     } else definition.append(el("span", "muted", "Unavailable"));
     extremes.append(el("div", "", el("dt", "", label), definition));
@@ -334,9 +430,21 @@ function overview(snapshot) {
   return el("div", "", cards, waterfall(summary, currency), el("div", "support-grid", trading, ranked));
 }
 
-function metric(label, value, note, currency, className = "") {
+function metric(label, value, currency, className, note) {
   return el("section", `metric ${className}`, el("h2", "", label),
-    el("div", "metric-value", amount(value, currency)), el("p", "metric-note", note));
+    el("div", "metric-value", amount(value, currency, true, false)), note);
+}
+
+function decorativeText(label) {
+  const span = el("span", "", label);
+  span.setAttribute("aria-hidden", "true");
+  return span;
+}
+
+function rowAction(value, handler) {
+  const link = action(identifier(value), handler, "text-button row-link");
+  link.append(decorativeText("›"));
+  return link;
 }
 
 function statGrid(stats, currency) {
@@ -356,17 +464,22 @@ function waterfall(summary, currency) {
     [fees > 0n ? "Fee rebates" : "Fees", fees],
     ["Explained P&L", BigInt(summary.explained_pnl), "total"],
     ["Residual", BigInt(summary.residual)],
-    ["Recorded P&L", BigInt(summary.recorded_pnl), "total"]
+    ["Recorded P&L", BigInt(summary.recorded_pnl), "recorded-total"]
   ];
-  const section = panel("P&L waterfall", "From opening positions through trading and fees, then the residual bridge to recorded P&L.");
+  const section = panel("P&L waterfall", "Explained P&L plus the residual equals recorded P&L.");
   section.classList.add("waterfall-panel");
   const chart = waterfallChart(bars, currency);
-  const ledger = el("dl", "component-ledger");
+  const scroller = el("div", "waterfall-scroller", chart);
+  scroller.tabIndex = 0;
+  scroller.setAttribute("role", "region");
+  scroller.setAttribute("aria-label", "Waterfall chart");
+  const ledger = el("dl", "");
   for (const [label, value, total] of bars) {
-    ledger.append(el("div", total ? "subtotal" : "", el("dt", "", label),
-      el("dd", "", amount(value, currency, !total))));
+    const row = total ? "subtotal" : label === "Residual" && value !== 0n ? "ledger-residual" : "";
+    ledger.append(el("div", row, el("dt", "", label), el("dd", "", amount(value, currency, true, !total))));
   }
-  section.append(el("div", "waterfall-content", el("div", "waterfall-scroller", chart), ledger));
+  const breakdown = el("section", "component-ledger", el("h3", "ledger-label", "Reconciliation ledger"), ledger);
+  section.append(el("div", "waterfall-content", scroller, breakdown));
   return section;
 }
 
@@ -392,6 +505,8 @@ function waterfallChart(bars, currency) {
   const chart = el("div", "chart");
   const guides = el("div", "chart-guides");
   const scale = el("div", "chart-scale");
+  const labelWidth = Math.max(formatAmount(minimumTick, currency).length, formatAmount(maximumTick, currency).length);
+  scale.style.minWidth = `${labelWidth + 1}ch`;
   chart.append(guides, scale);
   for (let tick = minimumTick; tick <= maximumTick; tick += step) {
     const line = el("span", tick === 0n ? "guide zero" : "guide");
@@ -416,7 +531,7 @@ function waterfallChart(bars, currency) {
       connector.style.top = offset(end);
       lane.append(connector);
     }
-    const caption = el("div", "chart-label", label, amount(value, currency, !total));
+    const caption = el("div", "chart-label", label, amount(value, currency, true, !total));
     caption.style.gridColumn = String(i + 2);
     chart.append(lane, caption);
   });
@@ -442,33 +557,36 @@ function drillView(page, snapshot) {
   const columns = page === "fills" ? ["fill_id", "instrument", "strategy", "signal", "quantity",
     "fill_price", "reference_price", "execution_pnl", "fees", "explained_pnl"] :
     [config.key, ...(page === "signals" ? ["strategy"] : []), ...components];
-  const open = row => go(page, { page, row });
-  const intro = el("header", "section-intro", el("h2", "", config.title));
+  const context = state.drillContext[page] ??= { query: "", page: 0, row: null };
+  const open = row => {
+    context.row = row;
+    go(page, { page, row });
+  };
   const list = el("section", "panel");
   list.append(rowList(rows, columns, currency, {
-    label: config.title, search: true, open, empty: `This snapshot has no ${config.title.toLowerCase()}.`
+    label: config.title, context, open, empty: `This snapshot has no ${config.title.toLowerCase()}.`
   }));
-  return el("div", "", intro, list);
+  return list;
 }
 
 function drillDetail(page, config, row, snapshot, currency) {
-  const back = action("‹ All " + config.title.toLowerCase(), () => go(page), "text-button breadcrumb");
   const key = row[config.key];
-  const header = el("header", "section-intro", back, el("h2", "", `${config.label} `, identifier(key)));
-  const detail = el("div", "detail-heading", header);
-  const content = el("div", "", detail);
+  const content = el("div", "");
   const attribution = panel("P&L components");
   const values = row.components ?? row;
   attribution.append(detailsList(components.map(field => [field, values[field]]), currency));
 
   if (page === "fills") {
-    detail.append(action("Preview benchmark", () => {
+    const preview = action("Preview benchmark", () => {
       state.previewFill = key;
+      state.previewSource = row;
       go("benchmark");
-    }, "button button-primary"));
+    }, "button button-primary");
+    content.append(el("div", "detail-heading", preview));
     const inputs = ["instrument", "strategy", "signal", "quantity", "fill_price", "reference_price", "fees"];
     const trade = panel("Fill details");
     trade.append(detailsList(inputs.map(field => [field, row[field]]), currency));
+    trade.append(el("p", "panel-footnote", "A negative fee is a rebate."));
     content.append(el("div", "detail-grid", trade, attribution));
     return content;
   }
@@ -497,40 +615,60 @@ function drillDetail(page, config, row, snapshot, currency) {
 }
 
 function detailsList(entries, currency) {
-  return el("dl", "details-list", ...entries.map(([field, value]) => el("div", "",
+  return el("dl", "details-list", ...entries.map(([field, value]) => el("div", field === "explained_pnl" ? "subtotal" : "",
     el("dt", "", fields[field]), el("dd", "", fieldValue(field, value, currency)))));
 }
 
-function rowList(rows, columns, currency, { label, search, open, empty }) {
+function rowList(rows, columns, currency, { label, context, open, empty }) {
   const result = el("div", "");
   const data = el("div", "");
+  const keys = columns.filter(field => textFields.includes(field));
+  const total = el("p", "table-total");
   let input;
-  if (search && rows.length) {
+  if (context && rows.length) {
     input = el("input", "");
     input.type = "search";
     input.id = "filter-rows";
-    result.append(el("div", "table-toolbar", labeledInput(`Filter ${label.toLowerCase()}`, input)));
+    input.value = context.query;
+    input.autocomplete = "off";
+    total.setAttribute("role", "status");
+    result.append(el("div", "table-toolbar", labeledInput(`Filter ${label.toLowerCase()}`, input), total));
     input.addEventListener("input", () => update(0));
   }
   result.append(data);
 
   function update(page) {
     const query = input?.value.trim().toLowerCase();
-    const keys = columns.filter(field => textFields.includes(field));
     const filtered = query ? rows.filter(row => keys.some(key =>
       escapeDirectionControls(row[key]).toLowerCase().includes(query))) : rows;
+    if (context) {
+      context.query = input?.value ?? "";
+      context.page = page;
+      total.textContent = query ? `${counts.format(filtered.length)} of ${counts.format(rows.length)} rows` :
+        `${counts.format(rows.length)} ${rows.length === 1 ? "row" : "rows"}`;
+    }
     if (!filtered.length) {
-      data.replaceChildren(el("p", "table-empty", query ? "No rows match the filter." : empty));
+      const message = el("div", "table-empty", query ? "No rows match the filter." : empty);
+      if (query) message.append(action("Clear filter", () => {
+        input.value = "";
+        update(0);
+        input.focus();
+      }, "text-button"));
+      data.replaceChildren(message);
       return;
     }
     const display = columns.map(field => ({ title: fields[field], numeric: !textFields.includes(field) }));
     data.replaceChildren(pagedTable(filtered, display, row => columns.map((field, index) => {
-      if (index === 0 && open) return action(identifier(row[field]), () => open(row), "text-button");
+      if (index === 0 && open) {
+        const link = rowAction(row[field], () => open(row));
+        if (row === context?.row) link.dataset.returnFocus = "";
+        return link;
+      }
       const value = row[field] ?? row.components?.[field];
       return fieldValue(field, value, currency);
     }), label, page, update));
   }
-  update(0);
+  update(context?.page ?? 0);
   return result;
 }
 
@@ -555,6 +693,11 @@ function dataTable(columns, renderedRows, label, className = "") {
   wrapper.tabIndex = 0;
   wrapper.setAttribute("role", "region");
   wrapper.setAttribute("aria-label", label);
+  if (columns.length > 6) {
+    const hint = el("p", "table-hint", "Scroll to see more columns.");
+    hint.setAttribute("aria-hidden", "true");
+    return el("div", "", hint, wrapper);
+  }
   return wrapper;
 }
 
@@ -592,10 +735,9 @@ function pagedTable(rows, columns, renderRow, label, page, update) {
 
 function compareView() {
   const entries = state.snapshots.filter(entry => !entry.error);
-  const heading = el("header", "section-intro", el("h2", "", "Compare snapshots"),
-    el("p", "", "Check how ledger totals, positions and fills changed between two captures."));
-  if (entries.length < 2) return el("div", "", heading, emptyState("Two valid snapshots are required",
-    "Capture another ledger for the same reporting period, then refresh the snapshot list."));
+  if (entries.length < 2) return emptyState("Two valid snapshots are required",
+    "Capture another ledger for the same reporting period, then refresh the snapshot list.",
+    action("Refresh snapshots", refreshSnapshots));
 
   const rightSnapshot = entries.find(entry => entry.id === state.snapshotId) ?? entries[0];
   const leftSnapshot = entries.find(entry => entry.id !== rightSnapshot.id);
@@ -609,17 +751,23 @@ function compareView() {
   confirm.type = "checkbox";
   const checkLabel = el("label", "form-check", confirm, "I confirm both snapshots cover the same reporting period.");
   const submit = el("button", "button button-primary", "Compare snapshots");
-  const help = el("p", "form-help", "Version 1 ledgers omit reporting periods. Confirm the period from your source ledgers.");
+  const help = el("p", "form-help");
+  help.id = "compare-help";
+  confirm.setAttribute("aria-describedby", help.id);
   const form = el("form", "work-form", el("div", "form-inputs",
     labeledInput("Baseline snapshot", left), labeledInput("Comparison snapshot", right)),
-    checkLabel, el("div", "form-footer", submit, help));
+    checkLabel, help, el("div", "form-footer", submit));
   const output = el("div", "comparison-output");
   let requestId = 0;
 
   function update() {
-    submit.disabled = !confirm.checked || left.value === right.value;
+    const sameSnapshot = left.value === right.value;
+    submit.disabled = !confirm.checked || sameSnapshot;
+    submit.removeAttribute("aria-disabled");
+    confirm.disabled = sameSnapshot;
     submit.textContent = "Compare snapshots";
-    help.textContent = left.value === right.value ? "Choose two different snapshots." :
+    help.classList.toggle("warning", sameSnapshot);
+    help.textContent = sameSnapshot ? "Choose two different snapshots." :
       "Version 1 ledgers omit reporting periods. Confirm the period from your source ledgers.";
   }
   function reset() {
@@ -637,19 +785,19 @@ function compareView() {
   });
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    if (submit.disabled) return;
+    if (submit.disabled || submit.getAttribute("aria-disabled") === "true") return;
     const current = ++requestId;
     const params = new URLSearchParams({ left: left.value, right: right.value, same_period: "true" });
-    submit.disabled = true;
+    submit.setAttribute("aria-disabled", "true");
     submit.textContent = "Comparing…";
-    output.replaceChildren(emptyState("Comparing snapshots", "", "status"));
+    const pending = loadingLayout("Comparing snapshots…");
+    pending.setAttribute("role", "status");
+    output.replaceChildren(pending);
     try {
       const result = await request("/api/compare?" + params);
       if (current !== requestId || !form.isConnected) return;
       output.replaceChildren(comparisonOutput(result));
-      const resultHeading = output.querySelector("h2");
-      resultHeading.tabIndex = -1;
-      resultHeading.focus({ preventScroll: true });
+      focusResult(output, submit);
     } catch (error) {
       if (current === requestId && form.isConnected) output.replaceChildren(errorNotice(
         "Could not compare these snapshots. Refresh the snapshot list and check that both captures still open. " + error.message));
@@ -658,7 +806,14 @@ function compareView() {
     }
   });
   update();
-  return el("div", "", heading, el("section", "panel", form), output);
+  return el("div", "", el("section", "panel", form), output);
+}
+
+function focusResult(output, submit) {
+  if (document.activeElement !== submit && document.activeElement !== document.body) return;
+  const heading = output.querySelector("h2");
+  heading.tabIndex = -1;
+  focusSection(heading);
 }
 
 function errorNotice(message) {
@@ -689,9 +844,16 @@ function comparisonOutput({ left, right, comparison }) {
     ["Explained P&L", movements.explained_pnl, true], ["Residual", movements.residual, true],
     ["Recorded P&L", movements.recorded_pnl, true]
   ];
+  totals.append(el("div", "comparison-context", snapshots));
+  const notes = comparison.notes.filter(Boolean);
+  if (notes.length) {
+    const checks = el("details", "notice comparison-checks", el("summary", "", "Comparison checks"),
+      el("ul", "", ...notes.map(note => el("li", "", note))));
+    checks.open = true;
+    totals.querySelector(".comparison-context").append(checks);
+  }
   totals.append(movementTable(rows, ["Baseline", "Comparison"], leftCurrency, rightCurrency, deltaCurrency));
-  const notes = comparison.notes.filter(Boolean).map(note => el("p", "notice", note));
-  return el("div", "", snapshots, ...notes, totals,
+  return el("div", "", totals,
     changePanel("Position changes", comparison.positions, false, leftCurrency, rightCurrency, deltaCurrency),
     changePanel("Fill changes", comparison.fills, true, leftCurrency, rightCurrency, deltaCurrency));
 }
@@ -705,7 +867,10 @@ function monetaryDelta(value, currency) {
 }
 
 function movementTable(entries, titles, leftCurrency, rightCurrency, deltaCurrency = leftCurrency) {
-  const columns = [{ title: "Component" }, ...[...titles, "Change"].map(title => ({ title, numeric: true }))];
+  const units = [leftCurrency || "¢", rightCurrency || "¢", deltaCurrency === null ? "" : deltaCurrency || "¢"];
+  const columns = [{ title: "Component" }, ...[...titles, "Change"].map((title, index) => ({
+    title: units[index] ? `${title} (${units[index]})` : title, numeric: true
+  }))];
   const rows = entries.map(([label, movement, emphasis]) => {
     const row = [label, amount(movement.left, leftCurrency), amount(movement.right, rightCurrency),
       monetaryDelta(movement.delta, deltaCurrency)];
@@ -757,10 +922,8 @@ function changePanel(title, groups, fills, leftCurrency, rightCurrency, deltaCur
 
 function benchmarkView(snapshot) {
   const currency = currencyOf(snapshot);
-  const intro = el("header", "section-intro", el("h2", "", "Benchmark preview"),
-    el("p", "", "Use the original calculator to see how a different reference price changes signal and execution P&L."));
-  if (!snapshot.result.fills.length) return el("div", "", intro,
-    emptyState("No fills to preview", "Open a snapshot containing at least one fill."));
+  if (!snapshot.result.fills.length) return emptyState("No fills to preview",
+    "Choose a snapshot with at least one fill.");
 
   const byId = new Map(snapshot.result.fills.map(row => [row.fill_id, row]));
   const fill = el("select", "");
@@ -781,16 +944,19 @@ function benchmarkView(snapshot) {
   const help = el("p", "form-help");
   help.id = "benchmark-saved";
   const submit = el("button", "button button-primary", "Run preview");
+  const priceField = labeledInput("Alternative reference price in cents", reference);
+  priceField.append(help);
   const form = el("form", "work-form", el("div", "form-inputs", labeledInput("Fill", fill),
-    labeledInput("Alternative reference price in cents", reference)), el("div", "form-footer", submit, help));
+    priceField), el("div", "form-footer", submit, el("p", "form-help", "Preview values are temporary.")));
   const output = el("div", "preview-output");
   let requestId = 0;
 
   function reset() {
     requestId += 1;
     output.replaceChildren();
-    submit.disabled = false;
+    submit.removeAttribute("aria-disabled");
     submit.textContent = "Run preview";
+    reference.removeAttribute("aria-invalid");
   }
   function updatePrice() {
     reset();
@@ -803,24 +969,29 @@ function benchmarkView(snapshot) {
   reference.addEventListener("input", reset);
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    if (submit.disabled) return;
+    if (submit.getAttribute("aria-disabled") === "true") return;
     const current = ++requestId;
     const original = byId.get(fill.value).reference_price;
-    const newPrice = BigInt(reference.value);
-    if (newPrice > 9223372036854775807n) {
+    const digits = reference.value.replace(/^0+(?=[0-9])/u, "");
+    if (digits.length > 19 || BigInt(digits) > 9223372036854775807n) {
       output.replaceChildren(errorNotice("Enter an alternative reference price between 0 and 9,223,372,036,854,775,807 cents."));
+      reference.setAttribute("aria-invalid", "true");
+      reference.focus();
       return;
     }
-    submit.disabled = true;
+    const newPrice = BigInt(digits);
+    submit.setAttribute("aria-disabled", "true");
     submit.textContent = "Running preview…";
-    output.replaceChildren(emptyState("Running benchmark preview", "", "status"));
+    const pending = loadingLayout("Running benchmark preview…");
+    pending.setAttribute("role", "status");
+    output.replaceChildren(pending);
     try {
       const result = await request(snapshotPath(state.snapshotId) + "/preview", {
         fill_id: fill.value, reference_price: String(newPrice)
       });
       if (current !== requestId || !form.isConnected) return;
       const movements = result.comparison.movements;
-      const preview = panel("Benchmark preview results", "The original calculator reran the ledger with the alternative reference price. The saved snapshot remains read-only.");
+      const preview = panel("Benchmark preview results", "The original calculator reran the ledger with the alternative reference price.");
       const rows = [
         ["Reference price", { left: original, right: result.reference_price, delta: newPrice - BigInt(original) }],
         ["Signal P&L", movements.components.signal_pnl], ["Gross execution", movements.components.execution_pnl],
@@ -829,21 +1000,19 @@ function benchmarkView(snapshot) {
       ];
       preview.append(movementTable(rows, ["Saved", "Preview"], currency, currency));
       output.replaceChildren(el("p", "notice success", "Explained P&L and the residual stayed the same."), preview);
-      const resultHeading = preview.querySelector("h2");
-      resultHeading.tabIndex = -1;
-      resultHeading.focus({ preventScroll: true });
+      focusResult(output, submit);
     } catch (error) {
       if (current === requestId && form.isConnected) output.replaceChildren(errorNotice(
         "Benchmark preview failed. Check the reference price and use the original calculator executable. " + error.message));
     } finally {
       if (current === requestId && form.isConnected) {
-        submit.disabled = false;
+        submit.removeAttribute("aria-disabled");
         submit.textContent = "Run preview";
       }
     }
   });
   updatePrice();
-  return el("div", "", intro, el("section", "panel", form), output);
+  return el("div", "", el("section", "panel", form), output);
 }
 
 document.querySelector(".view-nav").addEventListener("click", event => {

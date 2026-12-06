@@ -4,4 +4,6 @@
 /snapshots/
 /build/
 /.verification-docs/
+/.agents/
+/assets/node_modules/
 **/.vscode/*

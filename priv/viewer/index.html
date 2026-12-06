@@ -4,55 +4,107 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
-    <title>PnLTrace · P&amp;L attribution</title>
+    <meta name="description" content="PnLTrace is a local ledger for reconciling recorded P&amp;L, comparing snapshots, and tracing contributions to individual fills.">
+    <meta name="robots" content="noindex, nofollow">
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="PnLTrace">
+    <meta property="og:description" content="A local P&amp;L attribution and reconciliation viewer.">
+    <meta property="og:image" content="/share.png">
+    <meta property="og:image:alt" content="PnLTrace wordmark with wireframe terrain on a navy background">
+    <link rel="canonical" href="/">
+    <title>P&amp;L overview · PnLTrace</title>
     <link rel="stylesheet" href="/app.css">
     <script src="/app.js" defer></script>
   </head>
   <body>
-    <header class="site-header">
-      <div class="wrap site-header-inner">
-        <a class="wordmark" href="#overview" aria-label="PnLTrace overview">
+    <a class="skip-link" href="#main-content">Skip to content</a>
+    <div class="workspace">
+      <aside class="rail">
+        <a class="wordmark" href="#overview" aria-label="PnLTrace overview" itemscope itemtype="https://schema.org/Project">
           <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
-          PnLTrace
+          <span itemprop="name">PnLTrace</span>
+          <meta itemprop="url" content="https://github.com/Roonil03/PnLTrace">
         </a>
-        <span class="local-label"><span aria-hidden="true"></span> Local snapshot viewer</span>
-      </div>
-    </header>
-    <main class="wrap">
-      <div class="page-heading">
-        <div>
-          <h1>P&amp;L attribution</h1>
-          <p>Reconcile recorded P&amp;L and inspect the fills behind it.</p>
-        </div>
-        <span id="currency-unit" class="unit-label" hidden></span>
-      </div>
-      <section class="snapshot-bar" aria-label="Current snapshot">
-        <div class="snapshot-selection">
-          <label for="snapshot">Snapshot</label>
-          <div class="snapshot-controls">
-            <select id="snapshot" disabled><option>Loading snapshots…</option></select>
-            <button class="button icon-button" type="button" id="refresh" aria-label="Refresh snapshots" title="Refresh snapshots">↻</button>
+        <nav class="view-nav" aria-label="Attribution views">
+          <div class="nav-group">
+            <p class="nav-label">Attribution</p>
+            <a href="#overview" aria-current="page">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+              Overview
+            </a>
+            <a href="#scrips">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19h18M6 15v-4m6 4V5m6 10V8"/></svg>
+              Scrips
+            </a>
+            <a href="#strategies">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>
+              Strategies
+            </a>
+            <a href="#signals">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
+              Signals
+            </a>
+            <a href="#fills">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8m-8 4h8m-8 4h5"/></svg>
+              Fills
+            </a>
           </div>
-          <p class="snapshot-meta" id="snapshot-meta" hidden></p>
-        </div>
-        <div class="verification">
-          <p class="replay-status" id="replay-status" role="status" hidden></p>
-          <button class="button button-primary" type="button" id="verify" disabled>Verify Replay</button>
-        </div>
-        <p class="notice error" id="replay-error" role="alert" hidden></p>
-      </section>
-      <nav class="view-nav" aria-label="Attribution views">
-        <a href="#overview" aria-current="page">Overview</a>
-        <a href="#scrips">Scrips</a>
-        <a href="#strategies">Strategies</a>
-        <a href="#signals">Signals</a>
-        <a href="#fills">Fills</a>
-        <a href="#compare">Compare</a>
-        <a href="#benchmark">Benchmark preview</a>
-      </nav>
-      <div id="view" aria-busy="true">
-        <section class="panel empty-state" role="status"><h2>Loading snapshots</h2></section>
+          <div class="nav-group">
+            <p class="nav-label">Analysis</p>
+            <a href="#compare">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h17m-4-4 4 4-4 4m5 4H4m4-4-4 4 4 4"/></svg>
+              Compare
+            </a>
+            <a href="#benchmark">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6m-5 0v7l-5 7a2 2 0 0 0 2 4h10a2 2 0 0 0 2-4l-5-7V3M8 15h8"/></svg>
+              Benchmark preview
+            </a>
+          </div>
+        </nav>
+        <img class="terrain" src="/terrain.svg" width="720" height="200" alt="">
+      </aside>
+      <div class="workspace-body">
+        <header class="workspace-bar">
+          <p>Attribution workspace</p>
+          <p class="local-label"><span aria-hidden="true"></span>Local snapshot viewer</p>
+        </header>
+        <main class="main-content" id="main-content" tabindex="-1">
+          <header class="page-heading">
+            <div class="page-heading-content">
+              <div id="breadcrumbs" class="breadcrumbs" hidden></div>
+              <h1 id="page-title" tabindex="-1">P&amp;L overview</h1>
+              <p id="page-description">Reconcile the ledger and trace contributions to individual fills.</p>
+            </div>
+            <span id="currency-unit" class="unit-label" hidden></span>
+          </header>
+          <section class="snapshot-bar" aria-label="Current snapshot">
+            <div class="snapshot-selection">
+              <label for="snapshot">Snapshot</label>
+              <div class="snapshot-controls">
+                <select id="snapshot" disabled><option>Loading snapshots…</option></select>
+                <button class="button icon-button" type="button" id="refresh" aria-label="Refresh snapshots" title="Refresh snapshots">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v5h-5M20 10a8 8 0 1 0 .2 5"/></svg>
+                </button>
+              </div>
+              <p class="snapshot-meta" id="snapshot-meta" hidden></p>
+            </div>
+            <div class="verification">
+              <button class="button button-primary" type="button" id="verify" disabled>Verify Replay</button>
+              <p class="replay-status" id="replay-status" role="status"></p>
+            </div>
+            <p class="notice error" id="replay-error" role="alert" hidden></p>
+            <p class="notice error" id="refresh-error" role="alert" hidden></p>
+          </section>
+          <p id="loading-status" class="visually-hidden" role="status"></p>
+          <div id="view" aria-busy="true">
+            <section class="loading-layout" aria-label="Loading snapshots">
+              <p class="loading-label">Loading snapshots…</p>
+              <div class="skeleton skeleton-summary" aria-hidden="true"></div>
+              <div class="skeleton skeleton-sheet" aria-hidden="true"></div>
+            </section>
+          </div>
+        </main>
       </div>
-    </main>
+    </div>
   </body>
 </html>

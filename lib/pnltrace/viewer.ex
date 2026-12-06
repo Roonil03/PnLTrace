@@ -4,15 +4,30 @@ defmodule Pnltrace.Viewer do
   alias Pnltrace.Viewer.Stats
 
   @asset_directory Path.expand("../../priv/viewer", __DIR__)
-  @assets (for {name, mime} <- [
-                 {"index.html", "text/html"},
-                 {"app.css", "text/css"},
-                 {"app.js", "text/javascript"}
+  @assets (for {url, file, type} <- [
+                 {"/", "index.html", "text/html; charset=utf-8"},
+                 {"/app.css", "dist/app.css", "text/css; charset=utf-8"},
+                 {"/app.js", "dist/app.js", "text/javascript; charset=utf-8"},
+                 {"/terrain.svg", "terrain.svg", "image/svg+xml; charset=utf-8"},
+                 {"/share.png", "share.png", "image/png"}
                ],
                into: %{} do
-             path = Path.join(@asset_directory, name)
+             path = Path.join(@asset_directory, file)
              @external_resource path
-             {name, {mime <> "; charset=utf-8", File.read!(path)}}
+             contents = File.read!(path)
+
+             variants =
+               if type == "image/png",
+                 do: %{identity: contents},
+                 else: %{identity: contents, gzip: :zlib.gzip(contents)}
+
+             variants =
+               Map.new(variants, fn {encoding, bytes} ->
+                 digest = :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
+                 {encoding, {~s("#{digest}"), bytes}}
+               end)
+
+             {url, {:asset, type, variants}}
            end)
 
   def run!(store, kernel, port, timeout_ms, max_output_bytes, started \\ &announce/1) do
@@ -36,10 +51,11 @@ defmodule Pnltrace.Viewer do
 
   defp announce(url), do: IO.puts("PnLTrace viewer is running at #{url}")
 
+  defp route(:GET, target, "", _config) when is_map_key(@assets, target),
+    do: Map.fetch!(@assets, target)
+
   defp route(method, target, body, config) do
     case {method, String.split(target, "/"), body} do
-      {:GET, ["", ""], ""} -> asset("index.html")
-      {:GET, ["", name], ""} when name in ["app.css", "app.js"] -> asset(name)
       {:GET, ["", "api", "snapshots"], ""} -> json(%{"snapshots" => list_snapshots(config)})
       {:GET, ["", "api", "snapshots", id], ""} -> json(open_snapshot(id, config))
       {:POST, ["", "api", "snapshots", id, "verify"], body} -> verify(id, body, config)
@@ -49,11 +65,6 @@ defmodule Pnltrace.Viewer do
     end
   rescue
     error in [ArgumentError, File.Error] -> {:error, 422, Exception.message(error)}
-  end
-
-  defp asset(name) do
-    {mime, contents} = Map.fetch!(@assets, name)
-    {:ok, mime, contents}
   end
 
   defp list_snapshots(config) do

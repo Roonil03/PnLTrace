@@ -17,6 +17,15 @@ jobs:
         with:
           otp-version: '27'
           elixir-version: '1.18'
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: '22'
+      - name: Check generated viewer assets
+        if: runner.os == 'Linux'
+        run: |
+          npm ci --prefix assets
+          npm --prefix assets run check
       - name: Configure the C++ kernel
         run: cmake -S kernel -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build the C++ kernel

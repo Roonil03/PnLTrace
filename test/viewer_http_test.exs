@@ -28,6 +28,82 @@ defmodule Pnltrace.ViewerHTTPTest do
     {:ok, %{origin: String.trim_trailing(base, "/"), port: URI.parse(base).port, store: store}}
   end
 
+  test "serves packaged viewer assets with types and cache validators", context do
+    for {route, type, file} <- [
+          {"/", "text/html; charset=utf-8", "index.html"},
+          {"/app.css", "text/css; charset=utf-8", "dist/app.css"},
+          {"/app.js", "text/javascript; charset=utf-8", "dist/app.js"},
+          {"/terrain.svg", "image/svg+xml; charset=utf-8", "terrain.svg"},
+          {"/share.png", "image/png", "share.png"}
+        ] do
+      assert {200, headers, bytes} = raw_request(context, "GET", route, "", [])
+      assert headers["content-type"] == type
+      assert headers["cache-control"] == "private, no-cache"
+      assert headers["vary"] == "Accept-Encoding"
+      assert bytes == File.read!(Path.join("priv/viewer", file))
+
+      etag = headers["etag"]
+      assert etag == ~s("#{hash(bytes)}")
+
+      assert {304, cached, ""} =
+               raw_request(context, "GET", route, "",
+                 headers: [~s(If-None-Match: "older", W/#{etag})]
+               )
+
+      assert cached["etag"] == etag
+      assert cached["cache-control"] == headers["cache-control"]
+      assert cached["vary"] == headers["vary"]
+    end
+
+    for route <- ["/api/snapshots", "/api/missing"] do
+      assert {status, headers, _body} =
+               raw_request(context, "GET", route, "",
+                 headers: ["If-None-Match: *", "Accept-Encoding: gzip"]
+               )
+
+      assert status in [200, 404]
+      assert headers["cache-control"] == "no-store"
+      refute Map.has_key?(headers, "etag")
+      refute Map.has_key?(headers, "content-encoding")
+    end
+  end
+
+  test "negotiates gzip and validates the selected representation", context do
+    route = "/app.js"
+    assert {200, identity, readable} = raw_request(context, "GET", route, "", [])
+
+    assert {200, gzip, compressed} =
+             raw_request(context, "GET", route, "", headers: ["Accept-Encoding: br, GZip"])
+
+    assert gzip["content-encoding"] == "gzip"
+    assert gzip["etag"] != identity["etag"]
+    assert gzip["content-length"] == Integer.to_string(byte_size(compressed))
+    assert byte_size(compressed) < byte_size(readable)
+    assert :zlib.gunzip(compressed) == readable
+
+    assert {304, cached, ""} =
+             raw_request(context, "GET", route, "",
+               headers: ["Accept-Encoding: gzip", "If-None-Match: #{gzip["etag"]}"]
+             )
+
+    assert cached["etag"] == gzip["etag"]
+
+    for accept <- ["gzip;q=0, *;q=1", "gzip;q=0.4, identity;q=0.9"] do
+      assert {200, uncompressed, ^readable} =
+               raw_request(context, "GET", route, "",
+                 headers: ["Accept-Encoding: #{accept}", "If-None-Match: #{gzip["etag"]}"]
+               )
+
+      assert uncompressed["etag"] == identity["etag"]
+      refute Map.has_key?(uncompressed, "content-encoding")
+    end
+
+    assert {200, _, ^readable} =
+             raw_request(context, "GET", route, "", headers: [~s(If-None-Match: "old,*,tag")])
+
+    assert {406, _} = get(context, route, headers: ["Accept-Encoding: *;q=0"])
+  end
+
   test "reads exact checked archive values and detects tampering without running a kernel",
        context do
     id = archive!(context.store)
@@ -131,6 +207,11 @@ defmodule Pnltrace.ViewerHTTPTest do
     do: get(context, "/api/compare?left=#{left}&right=#{right}&same_period=true")
 
   defp request(context, method, path, body, opts) do
+    {status, _headers, payload} = raw_request(context, method, path, body, opts)
+    {status, JSON.decode!(payload)}
+  end
+
+  defp raw_request(context, method, path, body, opts) do
     {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, context.port, [:binary, active: false])
 
     try do
@@ -138,8 +219,16 @@ defmodule Pnltrace.ViewerHTTPTest do
       headers = Enum.join(["Host: #{host}" | Keyword.get(opts, :headers, [])], "\r\n")
       :ok = :gen_tcp.send(socket, "#{method} #{path} HTTP/1.1\r\n#{headers}\r\n\r\n#{body}")
       [head, payload] = socket |> read_response([]) |> String.split("\r\n\r\n", parts: 2)
-      [_, code | _] = String.split(head, " ", parts: 3)
-      {String.to_integer(code), JSON.decode!(payload)}
+      [status | headers] = String.split(head, "\r\n")
+      [_, code | _] = String.split(status, " ", parts: 3)
+
+      headers =
+        Map.new(headers, fn line ->
+          [name, value] = String.split(line, ": ", parts: 2)
+          {String.downcase(name, :ascii), value}
+        end)
+
+      {String.to_integer(code), headers, payload}
     after
       :gen_tcp.close(socket)
     end

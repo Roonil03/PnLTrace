@@ -2,3 +2,4 @@
 * text=auto
 *.ex text eol=lf
 *.exs text eol=lf
+/priv/viewer/dist/* text eol=lf

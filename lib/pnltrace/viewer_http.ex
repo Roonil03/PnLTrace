@@ -5,18 +5,20 @@ defmodule Pnltrace.ViewerHTTP do
   @read_timeout 5_000
   @max_headers 40
   @max_body_bytes 4_096
+  @encoding_entry ~r/\A(gzip|identity|\*)(?:[ \t]*;[ \t]*q=(0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?))?\z/
   @statuses %{
     200 => "OK",
+    304 => "Not Modified",
     400 => "Bad Request",
     403 => "Forbidden",
     404 => "Not Found",
+    406 => "Not Acceptable",
     415 => "Unsupported Media Type",
     422 => "Unprocessable Content",
     503 => "Service Unavailable"
   }
   @response_headers [
     "Connection: close\r\n",
-    "Cache-Control: no-store\r\n",
     "X-Content-Type-Options: nosniff\r\n",
     "Cross-Origin-Resource-Policy: same-origin\r\n",
     "Referrer-Policy: no-referrer\r\n",
@@ -100,7 +102,10 @@ defmodule Pnltrace.ViewerHTTP do
          {:ok, headers} <- read_headers(socket, deadline, %{}),
          :ok <- authorize(headers, host, method),
          {:ok, body} <- read_body(socket, headers, method, deadline) do
-      handler.(method, target, body)
+      case handler.(method, target, body) do
+        {:asset, type, variants} -> asset_response(type, variants, headers)
+        result -> result
+      end
     else
       {:error, status, message} -> {:error, status, message}
       {:error, :closed} -> :closed
@@ -166,8 +171,74 @@ defmodule Pnltrace.ViewerHTTP do
   defp receive_packet(socket, deadline), do: :gen_tcp.recv(socket, 0, remaining(deadline))
   defp remaining(deadline), do: max(0, deadline - System.monotonic_time(:millisecond))
 
+  defp asset_response(type, variants, headers) do
+    case asset_encoding(variants, headers["accept-encoding"]) do
+      nil ->
+        {:error, 406, "viewer has no acceptable content encoding for this asset"}
+
+      encoding ->
+        {etag, bytes} = Map.fetch!(variants, encoding)
+
+        cache = [
+          "Cache-Control: private, no-cache\r\n",
+          "Vary: Accept-Encoding\r\n",
+          "ETag: #{etag}\r\n"
+        ]
+
+        if matching_etag?(headers["if-none-match"], etag) do
+          {:not_modified, cache}
+        else
+          headers = if encoding == :gzip, do: ["Content-Encoding: gzip\r\n" | cache], else: cache
+          {:static, type, bytes, headers}
+        end
+    end
+  end
+
+  defp asset_encoding(variants, accept_encoding) do
+    preferences = encoding_preferences(accept_encoding || "")
+    wildcard = preferences["*"]
+    gzip = Map.get(preferences, "gzip", wildcard || 0)
+    identity = Map.get(preferences, "identity", if(wildcard == 0, do: 0))
+
+    cond do
+      Map.has_key?(variants, :gzip) and gzip > 0 and gzip >= (identity || 0) -> :gzip
+      identity != 0 -> :identity
+      true -> nil
+    end
+  end
+
+  defp encoding_preferences(header) do
+    for entry <- String.split(String.downcase(header, :ascii), ","),
+        [_, encoding | quality] <- [Regex.run(@encoding_entry, String.trim(entry))],
+        into: %{},
+        do: {encoding, encoding_quality(quality)}
+  end
+
+  defp encoding_quality([]), do: 1000
+  defp encoding_quality(["1" <> _]), do: 1000
+  defp encoding_quality(["0"]), do: 0
+
+  defp encoding_quality(["0." <> fraction]),
+    do: fraction |> String.pad_trailing(3, "0") |> String.to_integer()
+
+  defp matching_etag?(nil, _etag), do: false
+
+  defp matching_etag?(header, etag) do
+    String.trim(header) == "*" or
+      Enum.any?(String.split(header, ","), fn candidate ->
+        String.trim(candidate) in [etag, "W/" <> etag]
+      end)
+  end
+
   defp respond(_socket, :closed), do: :ok
   defp respond(socket, {:ok, type, body}), do: send_response(socket, 200, type, body)
+
+  defp respond(socket, {:static, type, body, headers}),
+    do: send_response(socket, 200, type, body, headers)
+
+  defp respond(socket, {:not_modified, headers}) do
+    :gen_tcp.send(socket, [status_line(304), @response_headers, headers, "\r\n"])
+  end
 
   defp respond(socket, {:error, status, message}) do
     message =
@@ -181,14 +252,17 @@ defmodule Pnltrace.ViewerHTTP do
     )
   end
 
-  defp send_response(socket, status, type, body) do
+  defp send_response(socket, status, type, body, headers \\ ["Cache-Control: no-store\r\n"]) do
     :gen_tcp.send(socket, [
-      "HTTP/1.1 #{status} #{Map.fetch!(@statuses, status)}\r\n",
+      status_line(status),
       "Content-Type: #{type}\r\n",
       "Content-Length: #{byte_size(body)}\r\n",
       @response_headers,
+      headers,
       "\r\n",
       body
     ])
   end
+
+  defp status_line(status), do: "HTTP/1.1 #{status} #{Map.fetch!(@statuses, status)}\r\n"
 end
