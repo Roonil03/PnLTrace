@@ -670,7 +670,7 @@ function orderShortfall(result, currency) {
   const totals = result.implementation_shortfall;
   const cost = value => value == null ? "Unavailable" : amount(value, currency, true, false);
   const shares = value => counts.format(BigInt(value));
-  const summary = el("dl", "detail-list");
+  const summary = el("dl", "details-list");
   for (const [label, value] of [
     ["Filled execution cost", totals.filled_cost],
     ["Opportunity cost on covered shares", totals.covered_opportunity_cost],
@@ -684,14 +684,20 @@ function orderShortfall(result, currency) {
   const labels = ["Parent / instrument", "Side", "Intended", "Filled", "Unfilled", "Decision price", "Evaluation (UTC)",
     "Horizon quote", "Filled cost", "Opportunity cost", "Total shortfall"];
   const columns = labels.map((title, index) => ({title, numeric: [2, 3, 4, 5, 8, 9, 10].includes(index)}));
-  const rows = result.orders.map(order => [
+  const renderOrder = order => [
     el("span", "", identifier(order.parent_id), " / ", identifier(order.instrument)), order.side,
     shares(order.intended_shares), shares(order.filled_shares), shares(order.remaining_shares),
     amount(order.decision_price, currency), utcLabel(order.horizon_ms),
     order.horizon_quote.status === "not_required" ? "Fully filled" : quoteDescription(order.horizon_quote, currency),
     cost(order.filled_cost), cost(order.opportunity_cost), cost(order.total_cost)
-  ]);
-  section.append(dataTable(columns, rows, "Shortfall by parent order"));
+  ];
+  const table = el("div", "");
+  function showPage(page) {
+    table.replaceChildren(pagedTable(result.orders, columns, renderOrder, "Shortfall by parent order", page, showPage));
+  }
+  if (result.orders.length) showPage(0);
+  else table.append(el("p", "table-empty", "No parent orders in this ledger."));
+  section.append(table);
   return section;
 }
 
