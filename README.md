@@ -58,7 +58,7 @@ Kernel stdout is limited to 16 MiB (16,777,216 bytes) by default. Pass `--max-ou
 ./pnltrace replay SNAPSHOT_ID --kernel ./build/pnltrace-kernel --store snapshots
 ```
 
-Replay bounds metadata to 16 KiB (16,384 bytes), saved ledger input to 1 MiB (1,048,576 bytes), and saved results to the configured `--max-output-bytes` budget. It counts bytes while reading, checks the requested snapshot identity before reading ledger/results, and verifies both data checksums in chunks before normalizing or parsing the retained bytes. Version 1 snapshot IDs and metadata remain compatible.
+Replay bounds metadata to 16 KiB (16,384 bytes), saved ledger input to 1 MiB (1,048,576 bytes), and saved results to the configured `--max-output-bytes` budget. It counts bytes while reading, checks the requested snapshot identity before reading ledger/results, and verifies both data checksums in chunks before normalizing or parsing the retained bytes. Version 1 snapshot IDs and metadata remain compatible. [Replay measurements](docs/replay-performance.md)
 
 Replay prints the saved JSON result after checking the snapshot and rerunning the exact kernel. A changed executable, modified input/result, unsupported snapshot version, or different recalculated result produces an error and a nonzero exit status. Keep the exact executable from the original release available: recompiling identical source can produce a different binary checksum. The executable is always supplied by the caller; snapshots contain data only and cannot select an executable.
 

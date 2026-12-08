@@ -59,3 +59,5 @@ escript pnltrace replay SNAPSHOT_ID --kernel build/pnltrace-kernel --store snaps
 ```
 
 On Windows with a Visual Studio Release build, select `build/Release/pnltrace-kernel.exe`. Keep the executable originally used for each older snapshot. [Build instructions](README.md#build-and-run)
+
+The [replay measurements](docs/replay-performance.md) cover complete and mixed quote coverage at both workload sizes.
