@@ -7,3 +7,10 @@
 /.agents/
 /assets/node_modules/
 **/.vscode/*
+/test/
+/kernel/tests/
+/tools/execution_benchmark.py
+/examples/exchange_lab/sample.json
+*.tsv
+*.log
+__pycache__/

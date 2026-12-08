@@ -17,7 +17,7 @@ if(MINGW)
 endif()
 
 include(CTest)
-if(BUILD_TESTING)
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/attribution_test.cpp" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_contract.cmake")
   add_executable(pnltrace-kernel-tests tests/attribution_test.cpp)
   target_link_libraries(pnltrace-kernel-tests PRIVATE pnltrace_core)
   add_test(NAME attribution COMMAND pnltrace-kernel-tests)

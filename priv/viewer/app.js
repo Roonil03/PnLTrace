@@ -14,7 +14,7 @@ const captureDate = new Intl.DateTimeFormat("en-GB", {
   dateStyle: "medium", timeStyle: "short", timeZone: "UTC"
 });
 const fields = {
-  instrument: "Scrip", strategy: "Strategy", signal: "Signal", fill_id: "Fill ID",
+  instrument: "Scrip", strategy: "Strategy", signal: "Signal", fill_id: "Fill ID", parent_id: "Parent order",
   opening_quantity: "Opening quantity", closing_quantity: "Closing quantity", quantity: "Signed quantity",
   opening_mark: "Opening mark", closing_mark: "Closing mark", fill_price: "Fill price",
   reference_price: "Reference price", position_pnl: "Opening positions", signal_pnl: "Signal P&L",
@@ -26,7 +26,7 @@ const fields = {
   decision_to_arrival_pnl: "Decision to arrival", arrival_to_fill_pnl: "Arrival to fill",
   unattributed_execution_pnl: "Unattributed execution"
 };
-const textFields = ["instrument", "strategy", "signal", "fill_id"];
+const textFields = ["instrument", "strategy", "signal", "fill_id", "parent_id"];
 const countFields = ["opening_quantity", "closing_quantity", "quantity", "fill_count"];
 const components = ["position_pnl", "signal_pnl", "execution_pnl", "fees", "net_execution_pnl", "explained_pnl"];
 const view = document.querySelector("#view");
@@ -100,7 +100,7 @@ function magnitude(value) {
 }
 
 function currencyOf(snapshot) {
-  const currency = snapshot?.result.calculation_version === "2" ? snapshot.result.currency :
+  const currency = snapshot?.result.reporting_period ? snapshot.result.currency :
     snapshot?.metadata.currency ?? snapshot?.result.currency;
   return typeof currency === "string" && /^[A-Z]{3}$/.test(currency) ? currency : "";
 }
@@ -189,7 +189,7 @@ function updateSnapshotBar() {
   if (snapshot) {
     const { calculation_version: version, snapshot_id: id } = snapshot.metadata;
     snapshotMeta.replaceChildren(`Calculator v${version} · `, el("code", "", id));
-    if (snapshot.result.calculation_version === "2") snapshotMeta.append(" · ", periodLabel(snapshot.result.reporting_period));
+    if (snapshot.result.reporting_period) snapshotMeta.append(" · ", periodLabel(snapshot.result.reporting_period));
   }
 }
 
@@ -475,7 +475,8 @@ function overview(snapshot) {
   ranked.append(extremes);
 
   const sheet = el("div", "", cards, waterfall(summary, currency), el("div", "support-grid", trading, ranked));
-  if (snapshot.result.calculation_version === "2") sheet.append(executionSummary(snapshot.result, currency));
+  if (snapshot.result.reporting_period) sheet.append(executionSummary(snapshot.result, currency));
+  if (snapshot.result.orders) sheet.append(orderShortfall(snapshot.result, currency));
   return sheet;
 }
 
@@ -664,6 +665,36 @@ function executionSummary(result, currency) {
   return el("div", "", attribution, marks);
 }
 
+function orderShortfall(result, currency) {
+  const section = panel("Parent order shortfall", "Positive cost means a worse outcome. These costs exclude fees and do not enter booked P&L.");
+  const totals = result.implementation_shortfall;
+  const cost = value => value == null ? "Unavailable" : amount(value, currency, true, false);
+  const shares = value => counts.format(BigInt(value));
+  const summary = el("dl", "detail-list");
+  for (const [label, value] of [
+    ["Filled execution cost", totals.filled_cost],
+    ["Opportunity cost on covered shares", totals.covered_opportunity_cost],
+    ["Total shortfall", totals.total_cost]
+  ]) {
+    summary.append(el("div", "", el("dt", "", label), el("dd", "", cost(value))));
+  }
+  section.append(summary, el("p", "panel-footnote",
+    "Unfilled shares: " + shares(totals.covered_remaining_shares) + " priced, " +
+    shares(totals.missing_remaining_shares) + " missing a quote, " + shares(totals.stale_remaining_shares) + " with a stale quote."));
+  const labels = ["Parent / instrument", "Side", "Intended", "Filled", "Unfilled", "Decision price", "Evaluation (UTC)",
+    "Horizon quote", "Filled cost", "Opportunity cost", "Total shortfall"];
+  const columns = labels.map((title, index) => ({title, numeric: [2, 3, 4, 5, 8, 9, 10].includes(index)}));
+  const rows = result.orders.map(order => [
+    el("span", "", identifier(order.parent_id), " / ", identifier(order.instrument)), order.side,
+    shares(order.intended_shares), shares(order.filled_shares), shares(order.remaining_shares),
+    amount(order.decision_price, currency), utcLabel(order.horizon_ms),
+    order.horizon_quote.status === "not_required" ? "Fully filled" : quoteDescription(order.horizon_quote, currency),
+    cost(order.filled_cost), cost(order.opportunity_cost), cost(order.total_cost)
+  ]);
+  section.append(dataTable(columns, rows, "Shortfall by parent order"));
+  return section;
+}
+
 function fillTrace(fill, currency) {
   const split = panel("Execution costs", `Signed quantity ${fill.quantity} at ${utcLabel(fill.fill_ms)}. Each leg multiplies signed shares by the earlier price minus the later price.`);
   split.append(splitTable(fill, currency));
@@ -699,13 +730,14 @@ function drillDetail(page, config, row, snapshot, currency) {
       backLabel: "Fill details", returnFocus: "preview", previewFill: key
     }), "button button-primary");
     if (state.route.returnFocus === "preview") preview.dataset.returnFocus = "";
-    if (snapshot.result.calculation_version !== "2") content.append(el("div", "detail-heading", preview));
+    if (snapshot.result.calculation_version === "1") content.append(el("div", "detail-heading", preview));
     const inputs = ["instrument", "strategy", "signal", "quantity", "fill_price", "reference_price", "fees"];
+    if (row.parent_id != null) inputs.unshift("parent_id");
     const trade = panel("Fill details");
     trade.append(detailsList(inputs.map(field => [field, row[field]]), currency));
     trade.append(el("p", "panel-footnote", "A negative fee is a rebate."));
     content.append(el("div", "detail-grid", trade, attribution));
-    if (snapshot.result.calculation_version === "2") content.append(fillTrace(row, currency));
+    if (snapshot.result.reporting_period) content.append(fillTrace(row, currency));
     return content;
   }
 
@@ -953,7 +985,7 @@ function comparisonOutput({ left, right, comparison }) {
     const meta = snapshot.metadata;
     snapshots.append(el("section", "panel comparison-snapshot", el("h3", "", label),
       el("p", "", `${timestamp(meta.created_at)} · Calculator v${meta.calculation_version}`),
-      el("code", "", meta.snapshot_id), ...(snapshot.result.calculation_version === "2" ? [el("p", "", periodLabel(snapshot.result.reporting_period))] : [])));
+      el("code", "", meta.snapshot_id), ...(snapshot.result.reporting_period ? [el("p", "", periodLabel(snapshot.result.reporting_period))] : [])));
   }
 
   const totals = panel("P&L movement", deltaCurrency === null ?
@@ -1043,7 +1075,7 @@ function changePanel(title, groups, fills, leftCurrency, rightCurrency, deltaCur
 }
 
 function benchmarkView(snapshot) {
-  if (snapshot.result.calculation_version === "2") return emptyState("Reference prices come from the captured ledger",
+  if (snapshot.result.reporting_period) return emptyState("Reference prices come from the captured ledger",
     "Open a fill to inspect its timestamped quotes. To compare a different reference, capture a separate ledger with the revised quote.");
   const currency = currencyOf(snapshot);
   const route = state.route;
