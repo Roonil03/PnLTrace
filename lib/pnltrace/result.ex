@@ -31,10 +31,23 @@ defmodule Pnltrace.Result do
                     ["pnl", "covered_quantity", "missing_quantity", "stale_quantity"],
                     &{&1, 0}
                   )
+  @order_amounts ~w(intended_shares filled_shares remaining_shares filled_cost)
+  @remaining_buckets %{
+    "ok" => "covered_remaining_shares",
+    "not_required" => "covered_remaining_shares",
+    "missing" => "missing_remaining_shares",
+    "stale" => "stale_remaining_shares"
+  }
+  @order_totals Map.new(
+                  @order_amounts ++
+                    Map.values(@remaining_buckets) ++ ["covered_opportunity_cost"],
+                  &{&1, 0}
+                )
 
   def validate!(result, input) do
     value = JSON.decode!(result)
     ledger = Canonical.parse!(input)
+    traced? = ledger.version in ["2", "3"]
 
     unless is_map(value) and value["calculation_version"] == ledger.version and
              Enum.all?(["recorded_pnl", "explained_pnl", "residual"], &integer?(value[&1])) and
@@ -52,7 +65,7 @@ defmodule Pnltrace.Result do
 
     expected_fills =
       Enum.map(ledger.fills, fn {{i, s, g}, id, q, p, r, f} ->
-        %{
+        fields = %{
           "instrument" => i,
           "strategy" => s,
           "signal" => g,
@@ -62,9 +75,15 @@ defmodule Pnltrace.Result do
           "reference_price" => r,
           "fees" => f
         }
+
+        if ledger.version == "3",
+          do: Map.put(fields, "parent_id", Map.fetch!(ledger.fill_parents, id)),
+          else: fields
       end)
 
-    unless Enum.map(fills, &Map.take(&1, @fill_fields)) == expected_fills,
+    fill_fields = if ledger.version == "3", do: ["parent_id" | @fill_fields], else: @fill_fields
+
+    unless Enum.map(fills, &Map.take(&1, fill_fields)) == expected_fills,
       do: invalid!("kernel fill details do not match input")
 
     Enum.each(fills, fn fill ->
@@ -95,7 +114,7 @@ defmodule Pnltrace.Result do
       unless integer?(position["closing_quantity"]) and position["closing_quantity"] == closing,
         do: invalid!("kernel closing quantity does not reconcile")
 
-      if ledger.version == "2", do: validate_prices!(position, details)
+      if traced?, do: validate_prices!(position, details)
       reconcile!(position, details, ["signal_pnl", "execution_pnl", "fees"])
     end)
 
@@ -121,7 +140,7 @@ defmodule Pnltrace.Result do
              value["residual"] == checked!(value["recorded_pnl"] - value["explained_pnl"]),
            do: invalid!("kernel result does not reconcile")
 
-    if ledger.version == "2", do: validate_execution!(value, ledger)
+    if traced?, do: validate_execution!(value, ledger)
 
     value
   end
@@ -191,6 +210,96 @@ defmodule Pnltrace.Result do
     unless value["execution_attribution"] == execution and value["markouts"] == markouts and
              value["components"]["execution_pnl"] == split_total,
            do: invalid!("kernel execution evidence totals do not reconcile")
+
+    if ledger.version == "3", do: validate_orders!(value, ledger, quotes)
+  end
+
+  defp validate_orders!(value, ledger, quotes) do
+    fills_by_order = Enum.group_by(ledger.fills, &Map.fetch!(ledger.fill_parents, elem(&1, 1)))
+
+    {orders, totals} =
+      Enum.map_reduce(ledger.orders, @order_totals, fn order, totals ->
+        {id, {instrument, _, _}, _, _, _, _, _} = order
+        timeline = Map.get(quotes, instrument, {})
+        order = order_result(order, Map.get(fills_by_order, id, []), timeline)
+
+        totals =
+          Enum.reduce(@order_amounts, totals, fn field, acc ->
+            add_amount!(acc, field, order[field])
+          end)
+
+        bucket = Map.fetch!(@remaining_buckets, order["horizon_quote"]["status"])
+
+        totals =
+          totals
+          |> add_amount!(bucket, order["remaining_shares"])
+          |> add_amount!("covered_opportunity_cost", order["opportunity_cost"] || 0)
+
+        {order, totals}
+      end)
+
+    total_cost =
+      if totals["remaining_shares"] == totals["covered_remaining_shares"],
+        do: checked!(totals["filled_cost"] + totals["covered_opportunity_cost"])
+
+    unless value["orders"] == orders and
+             value["implementation_shortfall"] == Map.put(totals, "total_cost", total_cost),
+           do: invalid!("kernel parent orders or implementation shortfall do not match input")
+  end
+
+  defp order_result(
+         {id, {instrument, strategy, signal}, side, intended, price, decision, horizon},
+         fills,
+         timeline
+       ) do
+    {filled, filled_cost} =
+      Enum.reduce(fills, {0, 0}, fn {_, _, quantity, fill_price, _, _}, {shares, cost} ->
+        fill_cost = checked!(quantity * (fill_price - price))
+        {checked!(shares + abs(quantity)), checked!(cost + fill_cost)}
+      end)
+
+    remaining = intended - filled
+
+    {evidence, opportunity_cost} =
+      order_opportunity(side, remaining, price, decision, horizon, timeline)
+
+    %{
+      "instrument" => instrument,
+      "strategy" => strategy,
+      "signal" => signal,
+      "parent_id" => id,
+      "side" => side,
+      "intended_shares" => intended,
+      "filled_shares" => filled,
+      "remaining_shares" => remaining,
+      "decision_price" => price,
+      "decision_ms" => decision,
+      "horizon_ms" => horizon,
+      "horizon_quote" => evidence,
+      "filled_cost" => filled_cost,
+      "opportunity_cost" => opportunity_cost,
+      "total_cost" =>
+        if(is_integer(opportunity_cost), do: checked!(filled_cost + opportunity_cost))
+    }
+  end
+
+  defp order_opportunity(_, 0, _, _, _, _),
+    do: {%{"status" => "not_required", "quote" => nil}, 0}
+
+  defp order_opportunity(side, remaining, price, decision, horizon, timeline) do
+    evidence = select_quote(timeline, horizon, decision - 1)
+
+    cost =
+      case evidence do
+        %{"status" => "ok", "quote" => %{"price" => horizon_price}} ->
+          quantity = if side == "buy", do: remaining, else: -remaining
+          checked!(quantity * (horizon_price - price))
+
+        _ ->
+          nil
+      end
+
+    {evidence, cost}
   end
 
   defp fill_execution(fill, [decision_time, arrival_time, fill_time], timeline) do
