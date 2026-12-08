@@ -282,3 +282,40 @@ test('packaged viewer preserves drill history, retry focus, and benchmark contex
   await waitHeading(`Fill ${fillId(1)}`);
   assert.equal(await activeText(), 'Preview benchmark');
 });
+
+test('reviewer can trace missing and observed markouts back to a fill', { timeout: 30_000 }, async t => {
+  const { url, responses } = await startViewer(t);
+  const { send, evaluate, click } = await startBrowser(t);
+  const data = structuredClone(snapshot);
+  const quote = {quote_id: 'q-7', time_ms: '100', price: '100', source: 'Synthetic A'};
+  const fill = {...fills[0], decision_ms: '100', arrival_ms: '101', fill_ms: '105',
+    decision_quote: {status: 'ok', quote}, arrival_quote: {status: 'ok', quote},
+    decision_to_arrival_pnl: '0', arrival_to_fill_pnl: '0', unattributed_execution_pnl: '0',
+    markouts: {
+      '100': {status: 'ok', quote: {...quote, quote_id: 'q-after', time_ms: '205', price: '107'}, pnl: '7'},
+      '1000': {status: 'stale', quote: {...quote, quote_id: 'q-after', time_ms: '205', price: '107'}, pnl: null},
+      '5000': {status: 'stale', quote: {...quote, quote_id: 'q-after', time_ms: '205', price: '107'}, pnl: null}
+    }};
+  data.metadata.calculation_version = '2';
+  Object.assign(data.result, {calculation_version: '2', currency: 'USD', reporting_period: {start_ms: '0', end_ms: '1000'},
+    fills: [fill], execution_attribution: {decision_to_arrival_pnl: '0', arrival_to_fill_pnl: '0',
+      unattributed_execution_pnl: '0', covered_quantity: '1', uncovered_quantity: '0'},
+    markouts: Object.fromEntries(Object.entries(fill.markouts).map(([key, m]) => [key, {
+      pnl: m.pnl ?? '0', covered_quantity: m.pnl == null ? '0' : '1', missing_quantity: '0', stale_quantity: m.pnl == null ? '1' : '0'
+    }]))});
+  await send('Page.navigate', { url });
+  await until(() => responses.length === 1, 'missing snapshot request');
+  responses[0]({status: 200, data});
+  await until(() => evaluate(() => document.body.innerText.includes('Post-fill markouts')), 'missing coverage');
+  const table = label => evaluate(l => document.querySelector(`table[aria-label="${l}"]`).innerText, label);
+  assert.match(await table('Markout coverage'), /USD 0\.07/);
+  assert.match(await table('Markout coverage'), /Unavailable/);
+  await click('.view-nav a[href="#fills"]');
+  await click('#view tbody .row-link');
+  const trace = await table('Selected reference quotes and post-fill markouts');
+  for (const needle of ['Decision','Arrival','q-after','Synthetic A','00:00:00.205Z','USD 0.07','Stale','1 share']) {
+    assert.ok(trace.includes(needle), needle);
+  }
+  await click('.view-nav a[href="#benchmark"]');
+  assert.ok(await evaluate(() => document.body.innerText.includes('Reference prices come from the captured ledger')));
+});
