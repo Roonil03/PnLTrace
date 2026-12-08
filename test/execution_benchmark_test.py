@@ -131,6 +131,16 @@ class ExchangeLabTest(unittest.TestCase):
                         self.assertEqual(fills[6]["decision_quote"]["status"], "mismatch")
                         self.assertEqual(fills[6]["markouts"]["100"]["status"], "missing")
 
+    def test_workload_residual_matches_hand_calculated_book_amount(self):
+        # Each pair of instruments makes +56 cents on buys and -336 cents on sells.
+        for rows, explained in ((1000, -14_000), (10000, -140_000)):
+            for coverage, residual in (("complete", 0), ("mixed", 7)):
+                with self.subTest(rows=rows, coverage=coverage):
+                    result = model(workload(rows, coverage))
+                    self.assertEqual(result["explained_pnl"], explained)
+                    self.assertEqual(result["recorded_pnl"], explained + residual)
+                    self.assertEqual(result["residual"], residual)
+
     def test_exact_match_rejects_booleans_for_integer_amounts(self):
         with self.assertRaisesRegex(AssertionError, "result.foo: expected int, got bool"):
             match({"foo": True}, {"foo": 1})

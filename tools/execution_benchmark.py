@@ -29,6 +29,7 @@ SPLIT_FIELDS = (
     "decision_to_arrival_pnl", "arrival_to_fill_pnl", "unattributed_execution_pnl"
 )
 EPOCH = 1_700_000_000_000
+MIXED_RESIDUAL_CENTS = 7
 
 
 def workload(rows, coverage):
@@ -38,7 +39,6 @@ def workload(rows, coverage):
     export = {
         "currency": "USD",
         "tickSize": {},
-        "recordedPnl": "12.34",
         "startMs": EPOCH,
         "endMs": EPOCH + (rows // 10 - 1) * 10_000 + 1000,
         "positions": [],
@@ -78,7 +78,32 @@ def workload(rows, coverage):
                 instrument=instrument, quoteId=f"{instrument}-{suffix}",
                 timeMs=timestamp + offset, priceTicks=price, source="lab",
             ))
+    book_value = book_pnl(export)
+    if coverage == "mixed":
+        book_value += Decimal(MIXED_RESIDUAL_CENTS) / 100
+    export["recordedPnl"] = f"{book_value:.2f}"
     return export
+
+
+def book_pnl(export):
+    """Derive the recorded amount from inventory and cash in major currency units."""
+    tick_sizes = {instrument: Decimal(size) for instrument, size in export["tickSize"].items()}
+    inventory = defaultdict(int)
+    closing_marks = {}
+    cash = Decimal("0.00")
+    for row in export["positions"]:
+        instrument = row["instrument"]
+        shares = row["openingQuantity"]
+        tick_size = tick_sizes[instrument]
+        inventory[instrument] += shares
+        cash -= shares * row["openingTicks"] * tick_size
+        closing_marks[instrument] = row["closingTicks"] * tick_size
+    for row in export["fills"]:
+        instrument = row["instrument"]
+        shares = row["shares"] if row["side"] == "buy" else -row["shares"]
+        inventory[instrument] += shares
+        cash -= shares * row["fillTicks"] * tick_sizes[instrument] + Decimal(row["fee"])
+    return cash + sum(inventory[instrument] * mark for instrument, mark in closing_marks.items())
 
 
 def model(export):
@@ -330,6 +355,8 @@ def benchmark(root, cli, kernel, repeats, rows, coverage):
     ledger = directory / "input.tsv"
     ledger.write_bytes(convert(export))
     expected = model(export)
+    residual = 0 if coverage == "complete" else MIXED_RESIDUAL_CENTS
+    match(expected["residual"], residual, "workload book residual")
     kernel_ms, capture_ms, replay_ms = [], [], []
     initial_output = None
     initial_snapshot = None

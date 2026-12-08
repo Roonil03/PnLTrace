@@ -39,6 +39,8 @@ Use `--sample-only` with the standalone script to run the compact capture and re
 
 The runner produces one JSON report. It generates four workloads, using complete and mixed quote coverage at both 1,000 and 10,000 data rows. Each ten-row group contains one position, two partial fills, and seven quotes. Mixed coverage includes missing and stale observations, a decision-price mismatch, timestamp ties, an observation exactly at fill, and observations beyond the lookup horizon. The suites exercise buy and sell signs, one- and five-cent tick sizes, and rebates.
 
+The generator derives recorded P&L from opening inventory, signed fill cash flows, fees, and closing inventory. The complete workloads have zero residual. The mixed workloads add a deliberate 7-cent difference to recorded P&L.
+
 The integer oracle evaluates the source export separately from TSV conversion. It scans each instrument's observations, compares every result field, and checks exact output bytes across repeated kernel runs, capture, and replay. Each timed capture uses a fresh store. The runner also captures and replays both versions of the five-share arrival example and checks their distinct snapshot IDs.
 
 Elapsed times include process startup and report the median and nearest-rank 95th percentile in milliseconds. The memory measurement comes from a separate standalone kernel launch. Snapshot size is the sum of the canonical input, result, and metadata file sizes. Coverage uses absolute shares, with missing and stale quantities reported per horizon.
