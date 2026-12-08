@@ -107,7 +107,7 @@ Replay prints the saved JSON result after checking the snapshot and rerunning th
 
 ## Input contract
 
-Version 2 adds a reporting period, currency, timestamped fills and source quotes. Use it to split execution costs and measure post-fill price changes. [Version 2 format and walkthrough](docs/execution.md)
+Version 2 adds a reporting period, currency, timestamped fills and source quotes. Capture the bundled Exchange Lab sample and open fill `a-1` to follow a five-share buy from its decision quote through its later prices. [Input format and quote rules](docs/execution.md) · [Sample and fill screenshot](docs/exchange-lab.md) · [Measured results](docs/execution-benchmarks.md)
 
 ### Version 1
 
@@ -147,7 +147,7 @@ The sample holds 10 shares from 10000 to 10100 cents and buys 5 shares at 10004 
 
 Each `snapshots/<id>/` contains:
 
-- `input.tsv`: canonical version 1 ledger with sorted positions and trades.
+- `input.tsv`: canonical ledger with sorted positions and trades, followed by sorted source quotes for version 2.
 - `result.json`: the exact successful kernel stdout.
 - `metadata.json`: snapshot version, identity, UTC capture time, calculation version, and SHA-256 hashes of canonical input, result and selected executable.
 

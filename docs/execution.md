@@ -34,3 +34,5 @@ A **markout** measures how the price moved after execution. Multiply signed shar
 Capture a v2 file with the same `capture` command as a v1 file. In **Overview**, inspect execution costs and the coverage at each horizon. Under **Fills**, open a fill to read its signed quantity, execution time, declared reference, selected quote IDs, sources, timestamps and prices. Compare the event and quote times to see why a quote was accepted or marked stale. To try another source quote, capture the revised input separately. Two v2 captures must cover the same reporting interval for a same-period comparison.
 
 The snapshot still contains `input.tsv`, `metadata.json` and `result.json`. The snapshot format remains version 1. The calculation version for these ledgers is 2. Replay still requires the caller to supply the matching executable and checks the output byte for byte. Keep the original executable to replay an older snapshot. [Build, capture and replay](../README.md)
+
+To inspect the five-share buy above, capture the bundled sample and open the fill named `a-1`. [Sample commands and screenshot](exchange-lab.md) · [Measured coverage and runtime](execution-benchmarks.md)
