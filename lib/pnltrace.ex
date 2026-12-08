@@ -68,7 +68,7 @@ defmodule Pnltrace do
 
     Staging.with_directory!(temporary_root, "pnltrace-replay-", true, fn stage ->
       {result, _parsed} =
-        recalculate!(stage, input, metadata, kernel, timeout_ms, max_output_bytes, "replay")
+        recalculate!(stage, input, metadata, kernel, timeout_ms, max_output_bytes, "replay", saved)
 
       unless result == saved, do: raise(ArgumentError, "replay differs from saved result")
       saved
@@ -122,12 +122,24 @@ defmodule Pnltrace do
     end)
   end
 
-  defp recalculate!(stage, input, metadata, kernel, timeout_ms, max_output_bytes, operation) do
+  defp recalculate!(
+         stage,
+         input,
+         metadata,
+         kernel,
+         timeout_ms,
+         max_output_bytes,
+         operation,
+         validated_result \\ nil
+       ) do
     # Run against a private copy of the retained bytes, without exposing the archive path.
     input_path = Path.join(stage, "input.tsv")
     File.write!(input_path, input, [:exclusive])
     result = Pnltrace.Kernel.run!(kernel, input_path, timeout_ms, max_output_bytes)
-    parsed = Result.validate!(result, input)
+
+    # Replay has already independently validated the saved result against these input bytes.
+    # Only exact equality lets the rerun share that validation.
+    parsed = if result != validated_result, do: Result.validate!(result, input)
 
     unless Canonical.read!(input_path) == input,
       do: raise(ArgumentError, "input changed during #{operation}")
@@ -185,10 +197,8 @@ defmodule Pnltrace do
       do: raise(ArgumentError, "kernel checksum mismatch")
 
     # Both checksums have passed. Normalize and parse only the retained bytes.
-    unless input == Canonical.normalize!(input),
-      do: raise(ArgumentError, "snapshot input is not canonical")
-
-    parsed = Result.validate!(result, input)
+    ledger = Canonical.parse_canonical!(input)
+    parsed = Result.validate_ledger!(result, ledger)
 
     unless metadata["calculation_version"] == parsed["calculation_version"],
       do: raise(ArgumentError, "calculation version mismatch")

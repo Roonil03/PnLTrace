@@ -34,8 +34,14 @@ defmodule Pnltrace.Result do
 
   def validate!(result, input) do
     value = JSON.decode!(result)
-    ledger = Canonical.parse!(input)
+    validate_value!(value, Canonical.parse!(input))
+  end
 
+  def validate_ledger!(result, ledger) do
+    validate_value!(JSON.decode!(result), ledger)
+  end
+
+  defp validate_value!(value, ledger) do
     unless is_map(value) and value["calculation_version"] == ledger.version and
              Enum.all?(["recorded_pnl", "explained_pnl", "residual"], &integer?(value[&1])) and
              Enum.all?(["positions", "signals", "fills"], &is_list(value[&1])),
