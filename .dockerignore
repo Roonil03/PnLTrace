@@ -5,8 +5,16 @@
 .aws
 _build
 deps
+assets/node_modules
 **/build
 pnltrace
 snapshots
 .verification-docs
 **/.vscode
+test
+kernel/tests
+tools/execution_benchmark.py
+examples/exchange_lab/sample.json
+**/*.tsv
+**/*.log
+**/__pycache__

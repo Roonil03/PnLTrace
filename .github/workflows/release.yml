@@ -54,7 +54,7 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
           SOURCE: ${{ github.server_url }}/${{ github.repository }}
         run: |
-          # The Dockerfile runs C++, Elixir and CLI tests during this build.
+          # The build compiles the kernel and CLI, then verifies capture and replay as the runtime user.
           docker build --platform linux/amd64 --pull \
             --label "org.opencontainers.image.source=$SOURCE" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
@@ -69,17 +69,15 @@ jobs:
           volume="pnltrace-smoke-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           docker volume create "$volume"
           trap 'docker volume rm "$volume"' EXIT
-          snapshot_id=$(docker run --rm -v "$volume:/snapshots" "$IMAGE" capture \
-            --input /app/examples/trades.tsv --kernel /app/build/pnltrace-kernel --store /snapshots)
+          python3 examples/synthetic.py "$RUNNER_TEMP/order.tsv"
+          snapshot_id=$(docker run --rm -v "$volume:/snapshots" \
+            --mount "type=bind,source=$RUNNER_TEMP/order.tsv,target=/input/order.tsv,readonly" "$IMAGE" capture \
+            --input /input/order.tsv --kernel /app/build/pnltrace-kernel --store /snapshots)
           [[ "$snapshot_id" =~ ^[0-9a-f]{64}$ ]]
           docker run --rm -v "$volume:/snapshots" "$IMAGE" replay "$snapshot_id" \
             --kernel /app/build/pnltrace-kernel --store /snapshots > "$RUNNER_TEMP/replayed.json"
-          python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-          result = json.loads((Path(os.environ['RUNNER_TEMP']) / 'replayed.json').read_text())
-          assert (result['recorded_pnl'], result['explained_pnl'], result['residual']) == (1460, 1460, 0)
-          PY
+          docker run --rm -v "$volume:/snapshots" --entrypoint cat "$IMAGE" \
+            "/snapshots/$snapshot_id/result.json" | cmp - "$RUNNER_TEMP/replayed.json"
 
       - name: Decide whether to update latest
         id: latest

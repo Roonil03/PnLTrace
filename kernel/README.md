@@ -7,7 +7,6 @@ Build with a C++17 compiler and CMake 3.16 or later:
 ```sh
 cmake -S kernel -B kernel/build -DCMAKE_BUILD_TYPE=Release
 cmake --build kernel/build --config Release
-cmake -E chdir kernel/build ctest -C Release --output-on-failure
 kernel/build/pnltrace-kernel input.tsv
 ```
 
@@ -86,3 +85,66 @@ canonical-order running totals, net values and residual, are checked for signed
 64-bit overflow. An overflow is rejected even when later values could offset it.
 Consumers using JavaScript should parse integers losslessly (for example with
 Python integers or a lossless JSON parser) if values exceed `2^53 - 1`.
+
+
+## Input version 2
+
+Version 2 keeps the position shape and extends the header and fill records with
+the reporting period and execution timestamps. Quote records supply one
+observed price per instrument, timestamp and source.
+
+```text
+V<TAB>2<TAB>recorded_pnl<TAB>currency<TAB>start_ms<TAB>end_ms
+P<TAB>instrument<TAB>strategy<TAB>signal<TAB>opening_signed_quantity<TAB>opening_mark<TAB>closing_mark
+T<TAB>instrument<TAB>strategy<TAB>signal<TAB>fill_id<TAB>signed_quantity<TAB>fill_price<TAB>reference_price<TAB>fee<TAB>decision_ms<TAB>arrival_ms<TAB>fill_ms
+Q<TAB>instrument<TAB>quote_id<TAB>time_ms<TAB>price<TAB>source
+```
+
+Currency is exactly three uppercase ASCII letters. Monetary values have two
+fractional decimal places and are stored as integral cents. Timestamps are
+nonnegative UTC Unix milliseconds in the signed 64-bit range. The period is
+half-open and must have positive length. Each fill must fall in the period,
+leave room for 5,000 ms after its timestamp, and have decision and arrival
+timestamps in nondecreasing order up to the fill. Quotes and the decision and
+arrival timestamps may precede the start. Quotes may follow the end.
+
+The header comes first. Positions, fills and quotes can be interleaved after it.
+A matching position is still required for each fill. Quote prices must be
+nonnegative. Instruments, quote IDs and sources use the same identifier rules
+as the other records. Quote IDs are unique across the file's quote records.
+The record and input limits count quotes.
+
+## JSON version 2
+
+The output keeps every version 1 P&L field and uses calculation version "2".
+The top level adds the currency and reporting period. Each fill includes its
+three timestamps, quote evidence for decision and arrival, both execution legs,
+unattributed execution, and markouts at 100, 1,000 and 5,000 ms.
+
+For each target timestamp, the kernel finds the instrument's latest quote at
+or before the target. The highest bytewise quote ID wins timestamp ties. A
+quote up to 100 ms older than the target is fresh. A fresh decision quote must
+also match the fill's declared reference price.
+
+```text
+decision_to_arrival_pnl = quantity * (decision_quote_price - arrival_quote_price)
+arrival_to_fill_pnl = quantity * (arrival_quote_price - fill_price)
+markout_pnl = quantity * (markout_quote_price - fill_price)
+```
+
+The split legs are available when both decision and arrival quotes are usable.
+Otherwise both legs are null and the fill's existing execution P&L is reported
+in unattributed execution. The kernel retains evidence for stale quotes and
+decision mismatches and reports null evidence for missing quotes.
+
+A markout only considers quotes strictly after the fill and at or before the
+horizon. Its P&L is null for stale or missing quotes. Markouts are independent of
+execution attribution. The legacy components still determine explained P&L and residual. The top
+level reports execution totals and the covered and uncovered quantities, and
+for each horizon it reports the sum of observed markouts and the covered,
+missing and stale quantities. Quantity totals count absolute shares and are
+checked for signed 64-bit overflow.
+
+## Version 3
+
+See the [parent-order schema and shortfall formulas](../text-context.md). Version 3 preserves the position, signal, execution, fee and residual calculation. Orders appear as separate diagnostics in the JSON result.

@@ -1,9 +1,11 @@
 defmodule Pnltrace.CLI do
   @moduledoc false
+  @stdout_chunk_bytes 65_536
   @usage """
   Usage:
     pnltrace capture --input INPUT.tsv --kernel EXECUTABLE [--store snapshots] [--timeout-ms N] [--max-output-bytes N]
     pnltrace replay SNAPSHOT_ID --kernel EXECUTABLE [--store snapshots] [--timeout-ms N] [--max-output-bytes N]
+    pnltrace viewer --store SNAPSHOTS --kernel EXECUTABLE [--port N] [--timeout-ms N] [--max-output-bytes N]
 
   Amounts are integer cents and quantities integer shares. Input format and examples: README.md.
   """
@@ -12,13 +14,19 @@ defmodule Pnltrace.CLI do
       {:ok, output} ->
         # Keep result bytes intact regardless of the terminal's locale encoding.
         :ok = :io.setopts(:standard_io, encoding: :latin1)
-        IO.binwrite(output)
+        write_output(output)
 
       {:error, message} ->
         IO.puts(:stderr, "pnltrace: " <> message)
         System.halt(1)
     end
   end
+
+  defp write_output(<<chunk::binary-size(@stdout_chunk_bytes), rest::binary>>) do
+    with :ok <- IO.binwrite(chunk), do: write_output(rest)
+  end
+
+  defp write_output(output), do: IO.binwrite(output)
 
   def run(["--help"]), do: {:ok, @usage}
   def run(["-h"]), do: {:ok, @usage}
@@ -31,6 +39,7 @@ defmodule Pnltrace.CLI do
             input: [:string, :keep],
             kernel: [:string, :keep],
             store: [:string, :keep],
+            port: [:integer, :keep],
             timeout_ms: [:integer, :keep],
             max_output_bytes: [:integer, :keep]
           ]
@@ -41,6 +50,10 @@ defmodule Pnltrace.CLI do
          do: raise(ArgumentError, "invalid or duplicate options\n" <> @usage)
 
       kernel = required_option!(options, :kernel)
+
+      if positional != ["viewer"] and Keyword.has_key?(options, :port),
+        do: raise(ArgumentError, "--port is only available with viewer")
+
       store = options |> Keyword.get(:store, "snapshots") |> Path.expand()
       timeout_ms = Keyword.get(options, :timeout_ms, Pnltrace.Kernel.default_timeout())
 
@@ -70,6 +83,23 @@ defmodule Pnltrace.CLI do
               do: raise(ArgumentError, "replay does not accept --input")
 
             Pnltrace.replay!(id, kernel, store, timeout_ms, max_output_bytes)
+
+          ["viewer"] ->
+            if Keyword.has_key?(options, :input),
+              do: raise(ArgumentError, "viewer does not accept --input")
+
+            port = Keyword.get(options, :port, 0)
+
+            unless port in 0..65_535,
+              do: raise(ArgumentError, "--port must be between 0 and 65535")
+
+            Pnltrace.Viewer.run!(
+              required_option!(options, :store),
+              kernel,
+              port,
+              timeout_ms,
+              max_output_bytes
+            )
 
           _ ->
             raise ArgumentError, @usage
