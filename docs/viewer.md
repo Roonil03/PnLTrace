@@ -86,3 +86,5 @@ mix escript.build
 Run `node --test test/viewer_browser.mjs` with Chrome installed to check drill-down navigation, keyboard focus and benchmark results. Set `PNLTRACE_BROWSER` to the Chrome executable if it is in a different location.
 
 To redraw the terrain and share image after editing the generator, use Go 1.23 or later and run `go -C tools/viewer-terrain run . ../../priv/viewer`. The viewer needs only the finished images. [Line drawing engine](https://github.com/fogleman/ln)
+
+Version 2 fills also show source quotes, execution costs and post-fill markouts. [Trace a timestamped fill](execution.md)

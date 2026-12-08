@@ -8,6 +8,8 @@ defmodule Pnltrace.Viewer.Stats do
   @fill_fields ~w(instrument strategy signal fill_id quantity fill_price reference_price) ++
                  @components
 
+  @trace_fields ~w(decision_ms arrival_ms fill_ms decision_quote arrival_quote decision_to_arrival_pnl arrival_to_fill_pnl unattributed_execution_pnl markouts)
+
   @doc "Summarizes the decoded result of a verified snapshot. Monetary values are integer cents."
   def summary(result) do
     positions = result["positions"]
@@ -34,12 +36,15 @@ defmodule Pnltrace.Viewer.Stats do
     positions = row_diff(left["positions"], right["positions"], @position_fields, &position_key/1)
     components = movements(left["components"], right["components"], @components)
 
+    tracing = left["calculation_version"] == "2" and right["calculation_version"] == "2"
+    fields = if tracing, do: @fill_fields ++ @trace_fields, else: @fill_fields
+
     %{
       "movements" => Map.put(movements(left, right, @totals), "components", components),
       "positions" => positions,
-      "fills" => row_diff(left["fills"], right["fills"], @fill_fields, & &1["fill_id"]),
+      "fills" => row_diff(left["fills"], right["fills"], fields, & &1["fill_id"]),
       "notes" => [
-        "Version 1 ledgers omit the reporting period. Compare snapshots from the same reporting period.",
+        period_note(left, right),
         scope_note(positions),
         version_note(left["calculation_version"], right["calculation_version"])
       ]
@@ -138,6 +143,18 @@ defmodule Pnltrace.Viewer.Stats do
     do: %{"left" => left, "right" => right, "delta" => right - left}
 
   defp movement(left, right), do: %{"left" => left, "right" => right}
+
+  defp period_note(
+         %{"calculation_version" => "2", "reporting_period" => period},
+         %{"calculation_version" => "2", "reporting_period" => period}
+       ),
+       do: "The captured reporting periods match."
+
+  defp period_note(%{"calculation_version" => "2"}, %{"calculation_version" => "2"}),
+    do: raise(ArgumentError, "snapshots cover different reporting periods")
+
+  defp period_note(_left, _right),
+    do: "Version 1 ledgers omit the reporting period. Confirm the period from the source ledgers."
 
   defp scope_note(%{"added" => [], "removed" => []}),
     do: "Position keys match. Confirm that both ledgers cover the same portfolio scope."

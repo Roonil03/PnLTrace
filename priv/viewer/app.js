@@ -21,7 +21,10 @@ const fields = {
   execution_pnl: "Gross execution", fees: "Signed fees", net_execution_pnl: "Net execution",
   explained_pnl: "Explained P&L", recorded_pnl: "Recorded P&L", residual: "Residual",
   fill_count: "Fills", gross_buy_value: "Gross buy value", gross_sell_value: "Gross sell value",
-  execution_bps: "Execution bps"
+  execution_bps: "Execution bps", decision_ms: "Decision time", arrival_ms: "Arrival time", fill_ms: "Fill time",
+  decision_quote: "Decision quote", arrival_quote: "Arrival quote", markouts: "Post-fill markouts",
+  decision_to_arrival_pnl: "Decision to arrival", arrival_to_fill_pnl: "Arrival to fill",
+  unattributed_execution_pnl: "Unattributed execution"
 };
 const textFields = ["instrument", "strategy", "signal", "fill_id"];
 const countFields = ["opening_quantity", "closing_quantity", "quantity", "fill_count"];
@@ -97,7 +100,8 @@ function magnitude(value) {
 }
 
 function currencyOf(snapshot) {
-  const currency = snapshot?.metadata.currency ?? snapshot?.result.currency;
+  const currency = snapshot?.result.calculation_version === "2" ? snapshot.result.currency :
+    snapshot?.metadata.currency ?? snapshot?.result.currency;
   return typeof currency === "string" && /^[A-Z]{3}$/.test(currency) ? currency : "";
 }
 
@@ -123,6 +127,11 @@ function basisPoints(value) {
 
 function fieldValue(field, value, currency, delta = false) {
   if (value == null) return el("span", "muted", "Unavailable");
+  if (["decision_ms", "arrival_ms", "fill_ms"].includes(field)) return utcLabel(value);
+  if (field === "decision_quote" || field === "arrival_quote") return quoteDescription(value, currency);
+  if (field === "markouts") return el("div", "", ...horizons.map(([key, label]) =>
+    el("p", "", label + " · ", quoteDescription(value[key], currency), " · ",
+      fieldValue("markout_pnl", value[key].pnl, currency))));
   if (textFields.includes(field)) return identifier(value);
   if (field === "execution_bps") return basisPoints(value);
   if (countFields.includes(field)) {
@@ -180,6 +189,7 @@ function updateSnapshotBar() {
   if (snapshot) {
     const { calculation_version: version, snapshot_id: id } = snapshot.metadata;
     snapshotMeta.replaceChildren(`Calculator v${version} · `, el("code", "", id));
+    if (snapshot.result.calculation_version === "2") snapshotMeta.append(" · ", periodLabel(snapshot.result.reporting_period));
   }
 }
 
@@ -464,7 +474,9 @@ function overview(snapshot) {
   }
   ranked.append(extremes);
 
-  return el("div", "", cards, waterfall(summary, currency), el("div", "support-grid", trading, ranked));
+  const sheet = el("div", "", cards, waterfall(summary, currency), el("div", "support-grid", trading, ranked));
+  if (snapshot.result.calculation_version === "2") sheet.append(executionSummary(snapshot.result, currency));
+  return sheet;
 }
 
 function metric(label, value, currency, className, note) {
@@ -606,6 +618,75 @@ function drillView(page, snapshot) {
   return list;
 }
 
+const horizons = [["100", "100 ms"], ["1000", "1 s"], ["5000", "5 s"]];
+const executionFields = [
+  ["decision_to_arrival_pnl", "Decision to arrival"],
+  ["arrival_to_fill_pnl", "Arrival to fill"],
+  ["unattributed_execution_pnl", "Unattributed execution"]
+];
+
+function utcLabel(ms) {
+  const time = BigInt(ms);
+  // Date's representable range is smaller than the ledger's int64 range.
+  return time <= 8640000000000000n ? new Date(Number(time)).toISOString() : time + " ms since Unix epoch";
+}
+
+function quoteDescription(observation, currency) {
+  const q = observation.quote;
+  return q ? el("span", "", observation.status + " · ", identifier(q.quote_id), " / ", identifier(q.source),
+    " · " + utcLabel(q.time_ms) + " · ", amount(q.price, currency)) : "Missing";
+}
+
+function periodLabel(period) {
+  return `Reporting period from ${utcLabel(period.start_ms)} to ${utcLabel(period.end_ms)} (end excluded)`;
+}
+
+function splitTable(data, currency) {
+  const columns = [{title: "Execution component"}, {title: "Contribution", numeric: true}];
+  return dataTable(columns, executionFields.map(([key, label]) =>
+    [label, fieldValue(key, data[key], currency)]), "Execution contributions");
+}
+
+function executionSummary(result, currency) {
+  const split = result.execution_attribution;
+  const attribution = panel("Execution costs", "The two measured legs and unattributed execution add up to gross execution. Fees are accounted for separately.");
+  attribution.append(splitTable(split, currency), el("p", "panel-footnote",
+    `Measured on ${counts.format(BigInt(split.covered_quantity))} shares. ${counts.format(BigInt(split.uncovered_quantity))} shares lack a verified split.`));
+  const marks = panel("Post-fill markouts", "Each markout values a fill against a later quote. These diagnostics do not enter explained P&L. Coverage counts shares by absolute quantity.");
+  const rows = horizons.map(([key, label]) => {
+    const mark = result.markouts[key];
+    return [label, BigInt(mark.covered_quantity) === 0n ? "Unavailable" : amount(mark.pnl, currency, true),
+      ...["covered_quantity", "missing_quantity", "stale_quantity"].map(k => counts.format(BigInt(mark[k])))];
+  });
+  const columns = [{title: "Horizon"}, ...["Covered P&L", "Covered shares", "Missing shares", "Stale shares"]
+    .map(title => ({title, numeric: true}))];
+  marks.append(dataTable(columns, rows, "Markout coverage"));
+  return el("div", "", attribution, marks);
+}
+
+function fillTrace(fill, currency) {
+  const split = panel("Execution costs", `Signed quantity ${fill.quantity} at ${utcLabel(fill.fill_ms)}. Each leg multiplies signed shares by the earlier price minus the later price.`);
+  split.append(splitTable(fill, currency));
+  const evidence = panel("Quote evidence", "Each markout multiplies signed shares by the difference between the selected quote and the fill price.");
+  const statuses = {ok: "Available", stale: "Stale", missing: "Missing", mismatch: "Decision price mismatch"};
+  const entries = [
+    ["Decision", fill.decision_ms, fill.decision_quote],
+    ["Arrival", fill.arrival_ms, fill.arrival_quote],
+    ...horizons.map(([key, label]) => [label, BigInt(fill.fill_ms) + BigInt(key), fill.markouts[key]])
+  ];
+  const columns = ["Event", "Target (UTC)", "Quote ID / source", "Quote time (UTC)", "Quote price", "Status", "Markout"]
+    .map((title, i) => ({title, numeric: i === 4 || i === 6}));
+  evidence.append(dataTable(columns, entries.map(([label, target, observation]) => {
+    const {quote, status} = observation;
+    const identity = quote ? el("span", "", identifier(quote.quote_id), " / ", identifier(quote.source)) : "No quote";
+    const why = status === "ok" ? statuses.ok : statuses[status] + ` · ${counts.format(magnitude(BigInt(fill.quantity)))} shares`;
+    return [label, utcLabel(target), identity, quote ? utcLabel(quote.time_ms) : "Unavailable",
+      quote ? amount(quote.price, currency) : "Unavailable", why,
+      !("pnl" in observation) ? "N/A" : fieldValue("markout_pnl", observation.pnl, currency)];
+  }), "Selected reference quotes and post-fill markouts"));
+  return el("div", "", split, evidence);
+}
+
 function drillDetail(page, config, row, snapshot, currency) {
   const key = row[config.key];
   const content = el("div", "");
@@ -618,12 +699,13 @@ function drillDetail(page, config, row, snapshot, currency) {
       backLabel: "Fill details", returnFocus: "preview", previewFill: key
     }), "button button-primary");
     if (state.route.returnFocus === "preview") preview.dataset.returnFocus = "";
-    content.append(el("div", "detail-heading", preview));
+    if (snapshot.result.calculation_version !== "2") content.append(el("div", "detail-heading", preview));
     const inputs = ["instrument", "strategy", "signal", "quantity", "fill_price", "reference_price", "fees"];
     const trade = panel("Fill details");
     trade.append(detailsList(inputs.map(field => [field, row[field]]), currency));
     trade.append(el("p", "panel-footnote", "A negative fee is a rebate."));
     content.append(el("div", "detail-grid", trade, attribution));
+    if (snapshot.result.calculation_version === "2") content.append(fillTrace(row, currency));
     return content;
   }
 
@@ -808,7 +890,7 @@ function compareView() {
     submit.textContent = "Compare snapshots";
     help.classList.toggle("warning", sameSnapshot);
     help.textContent = sameSnapshot ? "Choose two different snapshots." :
-      "Version 1 ledgers omit reporting periods. Confirm the period from your source ledgers.";
+      "Confirm the reporting period from the captured ledgers. Version 1 does not record it.";
   }
   function reset() {
     requestId += 1;
@@ -871,7 +953,7 @@ function comparisonOutput({ left, right, comparison }) {
     const meta = snapshot.metadata;
     snapshots.append(el("section", "panel comparison-snapshot", el("h3", "", label),
       el("p", "", `${timestamp(meta.created_at)} · Calculator v${meta.calculation_version}`),
-      el("code", "", meta.snapshot_id)));
+      el("code", "", meta.snapshot_id), ...(snapshot.result.calculation_version === "2" ? [el("p", "", periodLabel(snapshot.result.reporting_period))] : [])));
   }
 
   const totals = panel("P&L movement", deltaCurrency === null ?
@@ -961,6 +1043,8 @@ function changePanel(title, groups, fills, leftCurrency, rightCurrency, deltaCur
 }
 
 function benchmarkView(snapshot) {
+  if (snapshot.result.calculation_version === "2") return emptyState("Reference prices come from the captured ledger",
+    "Open a fill to inspect its timestamped quotes. To compare a different reference, capture a separate ledger with the revised quote.");
   const currency = currencyOf(snapshot);
   const route = state.route;
   if (!snapshot.result.fills.length) return emptyState("No fills to preview",

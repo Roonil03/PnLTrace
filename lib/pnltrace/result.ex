@@ -23,12 +23,20 @@ defmodule Pnltrace.Result do
     "reference_price",
     "fees"
   ]
+  @horizons [{"100", 100}, {"1000", 1_000}, {"5000", 5_000}]
+  @max_quote_age 100
+  @split_fields ["decision_to_arrival_pnl", "arrival_to_fill_pnl", "unattributed_execution_pnl"]
+  @execution_totals Map.new(@split_fields ++ ["covered_quantity", "uncovered_quantity"], &{&1, 0})
+  @markout_totals Map.new(
+                    ["pnl", "covered_quantity", "missing_quantity", "stale_quantity"],
+                    &{&1, 0}
+                  )
 
   def validate!(result, input) do
     value = JSON.decode!(result)
     ledger = Canonical.parse!(input)
 
-    unless is_map(value) and value["calculation_version"] == "1" and
+    unless is_map(value) and value["calculation_version"] == ledger.version and
              Enum.all?(["recorded_pnl", "explained_pnl", "residual"], &integer?(value[&1])) and
              Enum.all?(["positions", "signals", "fills"], &is_list(value[&1])),
            do: invalid!("invalid kernel result schema")
@@ -87,6 +95,7 @@ defmodule Pnltrace.Result do
       unless integer?(position["closing_quantity"]) and position["closing_quantity"] == closing,
         do: invalid!("kernel closing quantity does not reconcile")
 
+      if ledger.version == "2", do: validate_prices!(position, details)
       reconcile!(position, details, ["signal_pnl", "execution_pnl", "fees"])
     end)
 
@@ -112,7 +121,179 @@ defmodule Pnltrace.Result do
              value["residual"] == checked!(value["recorded_pnl"] - value["explained_pnl"]),
            do: invalid!("kernel result does not reconcile")
 
+    if ledger.version == "2", do: validate_execution!(value, ledger)
+
     value
+  end
+
+  defp validate_prices!(position, fills) do
+    opening_mark = position["opening_mark"]
+    closing_mark = position["closing_mark"]
+    position_pnl = checked!(position["opening_quantity"] * (closing_mark - opening_mark))
+
+    unless position["position_pnl"] == position_pnl,
+      do: invalid!("kernel position P&L does not match ledger prices")
+
+    Enum.each(fills, fn fill ->
+      quantity = fill["quantity"]
+      reference = fill["reference_price"]
+      signal_pnl = checked!(quantity * (closing_mark - reference))
+      execution_pnl = checked!(quantity * (reference - fill["fill_price"]))
+
+      unless fill["signal_pnl"] == signal_pnl and fill["execution_pnl"] == execution_pnl,
+        do: invalid!("kernel fill P&L does not match ledger prices")
+    end)
+  end
+
+  defp validate_execution!(value, ledger) do
+    {start, finish} = ledger.period
+
+    unless value["currency"] == ledger.currency and
+             value["reporting_period"] == %{"start_ms" => start, "end_ms" => finish},
+           do: invalid!("kernel currency or reporting period does not match ledger")
+
+    # Canonical quotes are already ordered by time and bytewise ID within each instrument.
+    quotes =
+      ledger.quotes
+      |> Enum.group_by(&elem(&1, 0))
+      |> Map.new(fn {instrument, rows} -> {instrument, List.to_tuple(rows)} end)
+
+    initial_markouts = Map.new(@horizons, fn {key, _} -> {key, @markout_totals} end)
+
+    {execution, markouts} =
+      Enum.reduce(value["fills"], {@execution_totals, initial_markouts}, fn fill,
+                                                                            {execution, markouts} ->
+        times = Map.fetch!(ledger.fill_times, fill["fill_id"])
+        timeline = Map.get(quotes, fill["instrument"], {})
+        quantity = checked!(abs(fill["quantity"]))
+        {evidence, split, coverage_key} = fill_execution(fill, times, timeline)
+        [_, _, fill_time] = times
+
+        {expected_markouts, markouts} =
+          fill_markouts(fill, fill_time, quantity, timeline, markouts)
+
+        expected = evidence |> Map.merge(split) |> Map.put("markouts", expected_markouts)
+
+        unless Map.take(fill, Map.keys(expected)) == expected,
+          do: invalid!("kernel execution evidence does not match ledger quotes")
+
+        execution =
+          Enum.reduce(split, execution, fn {key, pnl}, totals ->
+            add_amount!(totals, key, pnl || 0)
+          end)
+          |> add_amount!(coverage_key, quantity)
+
+        {execution, markouts}
+      end)
+
+    split_total = Enum.sum(Map.values(Map.take(execution, @split_fields)))
+
+    unless value["execution_attribution"] == execution and value["markouts"] == markouts and
+             value["components"]["execution_pnl"] == split_total,
+           do: invalid!("kernel execution evidence totals do not reconcile")
+  end
+
+  defp fill_execution(fill, [decision_time, arrival_time, fill_time], timeline) do
+    decision = select_quote(timeline, decision_time, -1)
+    arrival = select_quote(timeline, arrival_time, -1)
+
+    decision =
+      case decision do
+        %{"status" => "ok", "quote" => %{"price" => price}}
+        when price != :erlang.map_get("reference_price", fill) ->
+          %{decision | "status" => "mismatch"}
+
+        _ ->
+          decision
+      end
+
+    evidence = %{
+      "decision_ms" => decision_time,
+      "arrival_ms" => arrival_time,
+      "fill_ms" => fill_time,
+      "decision_quote" => decision,
+      "arrival_quote" => arrival
+    }
+
+    if decision["status"] == "ok" and arrival["status"] == "ok" do
+      quantity = fill["quantity"]
+      arrival_price = arrival["quote"]["price"]
+
+      split = %{
+        "decision_to_arrival_pnl" =>
+          checked!(quantity * (decision["quote"]["price"] - arrival_price)),
+        "arrival_to_fill_pnl" => checked!(quantity * (arrival_price - fill["fill_price"])),
+        "unattributed_execution_pnl" => 0
+      }
+
+      {evidence, split, "covered_quantity"}
+    else
+      split = %{
+        "decision_to_arrival_pnl" => nil,
+        "arrival_to_fill_pnl" => nil,
+        "unattributed_execution_pnl" => fill["execution_pnl"]
+      }
+
+      {evidence, split, "uncovered_quantity"}
+    end
+  end
+
+  defp fill_markouts(fill, fill_time, quantity, timeline, markouts) do
+    Enum.map_reduce(@horizons, markouts, fn {key, horizon}, totals ->
+      observation = select_quote(timeline, fill_time + horizon, fill_time)
+
+      {pnl, bucket} =
+        case observation["status"] do
+          "ok" ->
+            pnl =
+              checked!(fill["quantity"] * (observation["quote"]["price"] - fill["fill_price"]))
+
+            {pnl, "covered_quantity"}
+
+          "missing" ->
+            {nil, "missing_quantity"}
+
+          "stale" ->
+            {nil, "stale_quantity"}
+        end
+
+      totals =
+        Map.update!(totals, key, fn aggregate ->
+          aggregate |> add_amount!(bucket, quantity) |> add_amount!("pnl", pnl || 0)
+        end)
+
+      {{key, Map.put(observation, "pnl", pnl)}, totals}
+    end)
+    |> then(fn {observations, totals} -> {Map.new(observations), totals} end)
+  end
+
+  defp add_amount!(totals, field, amount), do: Map.update!(totals, field, &checked!(&1 + amount))
+
+  defp select_quote(timeline, target, after_time) do
+    index = quote_upper_bound(timeline, target, 0, tuple_size(timeline)) - 1
+
+    case index >= 0 && elem(timeline, index) do
+      {_, time, id, price, source} when time > after_time ->
+        %{
+          "status" => if(target - time > @max_quote_age, do: "stale", else: "ok"),
+          "quote" => %{"quote_id" => id, "time_ms" => time, "price" => price, "source" => source}
+        }
+
+      _ ->
+        %{"status" => "missing", "quote" => nil}
+    end
+  end
+
+  defp quote_upper_bound(_, _, low, low), do: low
+
+  defp quote_upper_bound(timeline, target, low, high) do
+    middle = div(low + high, 2)
+
+    if elem(elem(timeline, middle), 1) <= target do
+      quote_upper_bound(timeline, target, middle + 1, high)
+    else
+      quote_upper_bound(timeline, target, low, middle)
+    end
   end
 
   @doc false

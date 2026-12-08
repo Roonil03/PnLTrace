@@ -107,6 +107,10 @@ Replay prints the saved JSON result after checking the snapshot and rerunning th
 
 ## Input contract
 
+Version 2 adds a reporting period, currency, timestamped fills and source quotes. Use it to split execution costs and measure post-fill price changes. [Version 2 format and walkthrough](docs/execution.md)
+
+### Version 1
+
 Input is UTF-8 TSV, version 1, with no column-name row. The first row must be a `V` record containing the version and recorded P&L. Zero or more `P` position records and `T` trade records may follow; a ledger containing only the `V` record is valid. The CLI accepts interleaved position and trade records and canonicalizes them into positions followed by trades. When invoking the kernel directly, positions must precede trades; see the [kernel input contract](kernel/README.md#input-version-1). The labels below describe columns and are not additional rows:
 
 ```text
