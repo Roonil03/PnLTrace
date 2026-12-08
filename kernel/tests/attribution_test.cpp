@@ -242,6 +242,167 @@ void intermediate_overflows() {
         "\"residual\":-1");
 }
 
+void version_two_execution() {
+    const std::string header = "V\t2\t25\tUSD\t1100\t1150\n";
+    const std::vector<std::string> rows = {
+        "T\tA\ts\ta\tbuy\t2\t107\t100\t3\t1000\t1040\t1100\n",
+        "P\tB\ts\ta\t0\t0\t50\n",
+        "Q\tA\tz\t900\t99\ttape\n",
+        "Q\tA\t" u8"\u00e9" "\t900\t100\tfeed\"\\\n",
+        "T\tB\ts\ta\tmismatch\t-3\t55\t60\t-2\t1000\t1050\t1100\n",
+        "Q\tA\tarrive\t1010\t103\ttape\n",
+        "Q\tA\tfuture\t1041\t900\ttape\n",
+        "Q\tA\tatfill\t1100\t999\ttape\n",
+        "Q\tA\tfirst\t1101\t108\ttape\n",
+        "Q\tA\tthousand\t2000\t104\ttape\n",
+        "Q\tA\tstale\t5999\t150\ttape\n",
+        "Q\tA\ttoo-late\t6101\t150\ttape\n",
+        "Q\tB\twrong\t1000\t62\ttape\n",
+        "Q\tB\tfutureB\t1051\t63\ttape\n",
+        "Q\tB\tb100\t1190\t49\ttape\n",
+        "Q\tB\tb1000\t2000\t57\ttape\n",
+        "Q\tB\tb5000\t6000\t55\ttape\n",
+        "P\tA\ts\ta\t0\t0\t110\n",
+        "P\tC\ts\ta\t0\t0\t10\n",
+        "T\tC\ts\ta\tstale\t1\t9\t10\t0\t1000\t1010\t1100\n",
+        "Q\tC\told\t899\t50\ttape\n",
+        "Q\tC\tfill-equal\t1100\t300\ttape\n",
+        "P\tD\ts\ta\t0\t0\t125\n",
+        "T\tD\ts\ta\tsell\t-5\t125\t130\t0\t1000\t1010\t1100\n",
+        "Q\tD\td-dec\t1000\t130\ttape\n",
+        "Q\tD\td-arr\t1010\t127\ttape\n"
+    };
+    const auto execute = [&](const std::vector<std::string>& records) {
+        auto input = header;
+        for (const auto& row : records) input += row;
+        return run(input);
+    };
+    const auto result = execute(rows);
+    has(result, R"("calculation_version":"2","currency":"USD","reporting_period":{"start_ms":1100,"end_ms":1150},"recorded_pnl":25,"explained_pnl":21,"residual":4)");
+    has(result, R"("components":{"position_pnl":0,"signal_pnl":75,"execution_pnl":-53,"fees":1,"net_execution_pnl":-54,"explained_pnl":21})");
+    has(result, R"("decision_ms":1000,"arrival_ms":1040,"fill_ms":1100,"decision_quote":{"status":"ok","quote":{"quote_id":")"
+                u8"\u00e9" R"(","time_ms":900,"price":100,"source":"feed\"\\"}},)"
+                R"("arrival_quote":{"status":"ok","quote":{"quote_id":"arrive","time_ms":1010,"price":103,"source":"tape"}},)"
+                R"("decision_to_arrival_pnl":-6,"arrival_to_fill_pnl":-8,"unattributed_execution_pnl":0,"markouts":{)"
+                R"("100":{"status":"ok","quote":{"quote_id":"first","time_ms":1101,"price":108,"source":"tape"},"pnl":2},)"
+                R"("1000":{"status":"ok","quote":{"quote_id":"thousand","time_ms":2000,"price":104,"source":"tape"},"pnl":-6},)"
+                R"("5000":{"status":"stale","quote":{"quote_id":"stale","time_ms":5999,"price":150,"source":"tape"},"pnl":null}})");
+    has(result, R"("decision_quote":{"status":"mismatch","quote":{"quote_id":"wrong","time_ms":1000,"price":62,"source":"tape"}},)"
+                R"("arrival_quote":{"status":"ok","quote":{"quote_id":"wrong","time_ms":1000,"price":62,"source":"tape"}},)"
+                R"("decision_to_arrival_pnl":null,"arrival_to_fill_pnl":null,"unattributed_execution_pnl":-15,"markouts":{)"
+                R"("100":{"status":"ok","quote":{"quote_id":"b100","time_ms":1190,"price":49,"source":"tape"},"pnl":18},)"
+                R"("1000":{"status":"ok","quote":{"quote_id":"b1000","time_ms":2000,"price":57,"source":"tape"},"pnl":-6},)"
+                R"("5000":{"status":"ok","quote":{"quote_id":"b5000","time_ms":6000,"price":55,"source":"tape"},"pnl":0}})");
+    has(result, R"("decision_quote":{"status":"stale","quote":{"quote_id":"old","time_ms":899,"price":50,"source":"tape"}},)"
+                R"("arrival_quote":{"status":"stale","quote":{"quote_id":"old","time_ms":899,"price":50,"source":"tape"}},)"
+                R"("decision_to_arrival_pnl":null,"arrival_to_fill_pnl":null,"unattributed_execution_pnl":1,"markouts":{)"
+                R"("100":{"status":"missing","quote":null,"pnl":null},"1000":{"status":"missing","quote":null,"pnl":null},"5000":{"status":"missing","quote":null,"pnl":null}})");
+    has(result, R"("decision_to_arrival_pnl":-15,"arrival_to_fill_pnl":-10,"unattributed_execution_pnl":0)");
+    has(result, R"("execution_attribution":{"decision_to_arrival_pnl":-21,"arrival_to_fill_pnl":-18,"unattributed_execution_pnl":-14,"covered_quantity":7,"uncovered_quantity":4},)"
+                R"("markouts":{"100":{"pnl":20,"covered_quantity":5,"missing_quantity":6,"stale_quantity":0},)"
+                R"("1000":{"pnl":-12,"covered_quantity":5,"missing_quantity":6,"stale_quantity":0},)"
+                R"("5000":{"pnl":0,"covered_quantity":3,"missing_quantity":6,"stale_quantity":2}})");
+
+    auto permuted = rows;
+    std::mt19937 random(7235);
+    for (int i = 0; i < 30; ++i) {
+        std::shuffle(permuted.begin(), permuted.end(), random);
+        require(execute(permuted) == result, "v2 row permutation changed JSON");
+    }
+    const auto missing = run(header + "P\tA\ts\ta\t0\t0\t10\nT\tA\ts\ta\tf\t1\t9\t10\t0\t900\t1050\t1100\n"
+                             "Q\tB\tother\t900\t10\ttape\nQ\tA\tarrival\t950\t10\ttape\n");
+    has(missing, R"("decision_quote":{"status":"missing","quote":null},"arrival_quote":{"status":"ok","quote":{"quote_id":"arrival","time_ms":950,"price":10,"source":"tape"}})");
+    has(missing, R"("100":{"pnl":0,"covered_quantity":0,"missing_quantity":1,"stale_quantity":0})");
+    const auto stale_arrival = run(header + "P\tA\ts\ta\t0\t0\t10\nT\tA\ts\ta\tf\t1\t9\t10\t0\t900\t1001\t1100\n"
+                                   "Q\tA\tdecision\t900\t10\ttape\n");
+    has(stale_arrival, R"("decision_quote":{"status":"ok","quote":{"quote_id":"decision","time_ms":900,"price":10,"source":"tape"}},)"
+                       R"("arrival_quote":{"status":"stale","quote":{"quote_id":"decision","time_ms":900,"price":10,"source":"tape"}},)"
+                       R"("decision_to_arrival_pnl":null,"arrival_to_fill_pnl":null,"unattributed_execution_pnl":1)");
+}
+
+void version_two_validation() {
+    const std::string header = "V\t2\t0\tUSD\t1000\t1101\n";
+    const std::string p = "P\tA\ts\ta\t0\t0\t0\n";
+    const std::string t = "T\tA\ts\ta\tf\t1\t0\t0\t0\t";
+    for (const auto& currency : {"usd", "US", "USDD", "US1", " USD", "U\xe2\x82\xac"}) {
+        rejects("V\t2\t0\t" + std::string(currency) + "\t0\t1\n", "currency");
+    }
+    for (const auto& period : {"-1\t1", "0\t0", "1\t0", "0\t-1"})
+        rejects("V\t2\t0\tUSD\t" + std::string(period) + "\n", "reporting period");
+    rejects("V\t2\t0\tUSD\t0\t9223372036854775808\n", "integer");
+    rejects(header + t + "1000\t1000\t1000\n", "no matching position");
+    rejects(header + p + t + "0\t0\n", "12 fields");
+    for (const auto& times : {"-1\t0\t1000", "1\t0\t1000", "0\t1001\t1000"})
+        rejects(header + p + t + times + "\n", "decision_ms <= arrival_ms <= fill_ms");
+    for (const auto& times : {"0\t0\t999", "0\t0\t1101"})
+        rejects(header + p + t + times + "\n", "outside the reporting period");
+    rejects(header + p + t + "0\t0\t1.0\n", "integer");
+    rejects(header + "Q\tA\tq\t-1\t0\ttape\n", "time_ms must be nonnegative");
+    rejects(header + "Q\tA\tq\t0\t-1\ttape\n", "price must be nonnegative");
+    rejects(header + "Q\tA\tq\tx\t0\ttape\n", "integer");
+    rejects(header + "Q\tA\tq\t0\t0\n", "6 fields");
+    rejects(header + "Q\tA\tq\t0\t0\ttape\textra\n", "field count");
+    rejects(header + "Q\tA\tq\t0\t0\ttape\nQ\tB\tq\t1\t0\tother\n", "duplicate quote_id");
+    rejects(header + "Q\tA\t\xc0\xaf\t0\t0\ttape\n", "UTF-8");
+    rejects(header + "Q\tA\tq\t0\t0\t\xb0\n", "UTF-8");
+    rejects(header + "Q\tA\tq\t0\t0\t\n", "empty identifier");
+    rejects("V\t1\t0\nQ\tA\tq\t0\t0\ttape\n", "unknown record type");
+    has(run(header + p + t + "+0\t-00\t+001000\n"), R"("decision_ms":0,"arrival_ms":0,"fill_ms":1000)");
+    has(run(header + "Q\tA\tq\t0\t0\tfeed" u8"\u202e" "\n" + p + t + "0\t0\t1000\n"),
+        R"("source":"feed\u202e")");
+
+    std::string many_quotes = header;
+    for (std::size_t i = 0; i < pnltrace::max_rows; ++i)
+        many_quotes += "Q\tA\tq" + std::to_string(i) + "\t0\t0\ttape\n";
+    has(run(many_quotes), R"("fills":[],"execution_attribution":{"decision_to_arrival_pnl":0,"arrival_to_fill_pnl":0,"unattributed_execution_pnl":0,"covered_quantity":0,"uncovered_quantity":0})");
+    rejects(many_quotes + p, "row count limit");
+
+    std::string sized = header;
+    for (std::size_t i = 0; sized.size() < pnltrace::max_input_bytes; ++i) {
+        const auto size = std::min(pnltrace::max_record_bytes + 1, pnltrace::max_input_bytes - sized.size());
+        const auto prefix = "Q\tA\tq" + std::to_string(i) + "\t";
+        sized += prefix + std::string(size - prefix.size() - 5, '0') + "\t0\tx\n";
+    }
+    require(sized.size() == pnltrace::max_input_bytes, "incorrect v2 byte-limit fixture");
+    has(run(sized), R"("explained_pnl":0)");
+    sized.insert(sized.size() - 5, "0");
+    rejects(sized, "input byte limit");
+}
+
+void version_two_arithmetic() {
+    const std::string p = "P\tA\ts\ta\t0\t0\t0\n";
+    const std::string header = "V\t2\t0\tUSD\t0\t200\n";
+    const std::string high = "9223372036854775807", low = "-9223372036854775808";
+    const std::string times = "\t100\t101\t102\n";
+    const std::string close_high = "P\tA\ts\ta\t0\t0\t" + high + "\n";
+    const std::string split_quotes = "Q\tA\tdecision\t100\t" + high + "\ttape\nQ\tA\tarrival\t101\t0\ttape\n";
+    const auto high_reference = [&](const std::string& id, const std::string& quantity) {
+        return "T\tA\ts\ta\t" + id + "\t" + quantity + "\t" + high + "\t" + high + "\t0" + times;
+    };
+    // The unsplit legacy leg is zero. The two quote-backed legs can overflow separately.
+    rejects(header + close_high + split_quotes + high_reference("a", "2"), "overflow in multiplication");
+    rejects(header + close_high + split_quotes + high_reference("a", "1") + high_reference("b", "1"), "overflow in addition");
+    rejects(header + p + "T\tA\ts\ta\tf\t" + low + "\t0\t0\t0" + times, "overflow in subtraction");
+    has(run("V\t1\t0\n" + p + "T\tA\ts\ta\tf\t" + low + "\t0\t0\t0\n"), "\"closing_quantity\":" + low);
+    rejects(header + p + "T\tA\ts\ta\ta\t" + high + "\t0\t0\t0" + times +
+            "T\tA\ts\ta\tb\t-1\t0\t0\t0" + times, "overflow in addition");
+    rejects(header + p + "T\tA\ts\ta\tf\t2\t0\t0\t0" + times +
+            "Q\tA\tlarge\t202\t" + high + "\ttape\n", "overflow in multiplication");
+    rejects(header + p + "P\tB\ts\ta\t0\t0\t0\nT\tA\ts\ta\ta\t1\t0\t0\t0" + times +
+            "T\tB\ts\ta\tb\t1\t0\t0\t0" + times + "Q\tA\tlarge\t202\t" + high +
+            "\ttape\nQ\tB\tlast\t202\t1\ttape\n", "overflow in addition");
+    // Markout coverage can overflow even with separate, representable execution buckets.
+    rejects(header + p + "P\tB\ts\ta\t0\t0\t0\nT\tA\ts\ta\ta\t" + high + "\t0\t0\t0" + times +
+            "T\tB\ts\ta\tb\t1\t0\t0\t0" + times + "Q\tA\tcovered\t100\t0\ttape\n"
+            "Q\tA\tma\t202\t0\ttape\nQ\tB\tmb\t202\t0\ttape\n", "overflow in addition");
+
+    const auto extreme = "V\t2\t0\tUSD\t0\t" + high + "\n" + p;
+    rejects(extreme + "T\tA\ts\ta\tf\t1\t0\t0\t0\t0\t0\t9223372036854770808\n", "too large");
+    const auto result = run(extreme + "T\tA\ts\ta\tf\t1\t0\t0\t0\t0\t0\t9223372036854770807\n"
+                            "Q\tA\tlast\t" + high + "\t1\ttape\n");
+    has(result, R"("5000":{"status":"ok","quote":{"quote_id":"last","time_ms":9223372036854775807,"price":1,"source":"tape"},"pnl":1})");
+}
+
 void permutation_and_conservation() {
     std::mt19937 random(81723);
     for (int trial = 0; trial < 100; ++trial) {
@@ -366,6 +527,7 @@ int main() {
     try {
         golden(); bidirectional_json(); parsing_limits(); economics(); malformed(); boundaries(); input_edges(); intermediate_overflows();
         permutation_and_conservation(); independent_details();
+        version_two_execution(); version_two_validation(); version_two_arithmetic();
         std::cout << checks << " checks passed\n";
         return 0;
     } catch (const std::exception& error) {
