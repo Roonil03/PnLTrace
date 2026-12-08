@@ -186,6 +186,9 @@ defmodule Pnltrace.Viewer do
     do:
       "The calculator executable checksums differ. Review the calculator builds before interpreting these movements."
 
+  defp currency(%{"result" => %{"calculation_version" => "2", "currency" => currency}}),
+    do: currency
+
   defp currency(%{"metadata" => metadata, "result" => result}) do
     currency = if is_nil(metadata["currency"]), do: result["currency"], else: metadata["currency"]
     if is_binary(currency) and Regex.match?(~r/\A[A-Z]{3}\z/, currency), do: currency

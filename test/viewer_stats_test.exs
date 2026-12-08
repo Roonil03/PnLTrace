@@ -150,6 +150,28 @@ defmodule Pnltrace.Viewer.StatsTest do
     assert movement["movements"]["recorded_pnl"]["delta"] == @max - @min
   end
 
+  test "v2 comparison traces quote-only changes and checks recorded periods" do
+    base =
+      verified_result(0, [{{"A", "s", "g"}, 0, 10, 10}], [{{"A", "s", "g"}, "f", 1, 10, 10, 0}])
+
+    period = %{"start_ms" => 0, "end_ms" => 20}
+    left = Map.merge(base, %{"calculation_version" => "2", "reporting_period" => period})
+
+    right =
+      update_in(left, ["fills"], fn [fill] ->
+        [Map.put(fill, "arrival_quote", %{"status" => "missing", "quote" => nil})]
+      end)
+
+    comparison = Stats.compare(left, right)
+    assert [changed] = comparison["fills"]["changed"]
+    assert changed["changes"]["arrival_quote"]["right"]["status"] == "missing"
+    assert hd(comparison["notes"]) =~ "periods match"
+
+    assert_raise ArgumentError, ~r/different reporting periods/, fn ->
+      Stats.compare(left, put_in(right, ["reporting_period", "end_ms"], 21))
+    end
+  end
+
   defp verified_result(recorded, positions, fills) do
     position_specs = Enum.sort(positions)
     fill_specs = Enum.sort(fills)

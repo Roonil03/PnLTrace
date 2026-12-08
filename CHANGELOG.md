@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added timestamped execution attribution and post-fill markouts in version 2 ledgers. The viewer links each measured value to its source quote and reports missing coverage.
+
 - Added a local snapshot viewer with a P&L waterfall, instrument and trade details, same-period comparisons, replay verification and a reference-price preview.
 - Reworked the viewer around a ruled ledger, with shared navigation, signed amounts and separate layouts for tracing fills and comparing captures.
 - Added instrument totals, fill counts, gross buy and sell values, and execution improvement in basis points. The corrected ACME example shows a fee rebate and a nonzero residual.
