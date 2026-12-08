@@ -13,7 +13,8 @@ Each cell gives the original and optimized measurements. Times are seconds. Peak
 | 10,000 | Complete | 4.053 → 1.335 | 5.538 → 1.741 | 685.002 → 147.883 | 691.500 → 150.234 |
 | 10,000 | Mixed | 4.298 → 1.407 | 8.297 → 1.950 | 693.652 → 143.170 | 699.840 → 146.242 |
 
-At 10,000 rows:
+### The 10,000-row targets
+
 - With complete coverage, median time fell 67.1%. Maximum peak memory fell 78.3% and the median process peak fell 78.4%.
 - With mixed coverage, median time fell 67.3%. Maximum peak memory fell 79.1% and the median process peak fell 79.4%.
 
@@ -33,6 +34,17 @@ Separate instrumented processes timed individual stages. Each cell below is the 
 Each stage used eight fresh runs per build and workload. The stage medians exclude some file operations, setup and process exit. They do not add up to the uninstrumented totals.
 
 The initial profile showed repeated ledger and JSON parsing and a costly write of the full result. Replay now reuses the parsed canonical input and independently validates the saved result once. Byte equality carries that check over to the recalculated output. Strict JSON decoding scans integers and plain string spans directly. The CLI emits the verified bytes in bounded chunks.
+
+## Packaged CLI confirmation
+
+After integrating the version 3 validator and viewer, the CLI taken directly from the production image replayed the same four original snapshots. All 120 outputs matched. This separate run used 30 fresh processes per case on the same four logical CPUs with the same scheduler settings. The paired comparison above supplies the before-and-after percentages.
+
+| Rows / coverage | Median seconds | p95 seconds | Maximum peak MiB |
+| --- | ---: | ---: | ---: |
+| 1000 / complete | 0.492 | 0.604 | 105.2 |
+| 1000 / mixed | 0.438 | 0.554 | 104.3 |
+| 10000 / complete | 1.087 | 1.327 | 150.9 |
+| 10000 / mixed | 1.187 | 1.317 | 145.6 |
 
 ## Method and limits
 
