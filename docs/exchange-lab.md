@@ -17,7 +17,7 @@ The adapter multiplies each integer tick count by the instrument's declared tick
 
 The [sample export](../examples/exchange_lab/sample.json) has a five-share buy and two partial fills for a five-share sell order. It records 637 cents and explains 630 cents. The 7-cent difference remains in the residual. Gross execution is 20 cents, split into −10 decision to arrival, −10 arrival to fill, and +40 unattributed. The buy uses the greater quote ID at the tied arrival timestamp. The sell has a mismatched decision quote and a stale arrival quote.
 
-Change quote `a-arr-z` from 10,002 to 10,003 ticks, convert the export again, and capture it into the same store. The new snapshot shows −15 cents from decision to arrival and −5 cents from arrival to fill. The change moves 5 cents for the five shares. Gross execution, fees, markouts, explained P&L and residual reconcile to the same totals.
+Raise the ALFA arrival quote `a-arr-z` by 10 cents, from 10,002 to 10,012 one-cent ticks, then convert the export and capture it into the same store. For the five-share buy, decision-to-arrival P&L falls 50 cents to −60 cents and arrival-to-fill P&L rises 50 cents to +40 cents. The new snapshot has a distinct ID and reconciles to the same gross execution, fees, markouts, explained P&L and residual.
 
 ## Run the exact benchmark
 

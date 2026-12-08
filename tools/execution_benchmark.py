@@ -397,7 +397,7 @@ def arrival_change(root, cli, kernel):
     original = json.loads(sample.read_text(encoding="utf-8"))
     changed = deepcopy(original)
     winner = next(row for row in changed["quotes"] if row["quoteId"] == "a-arr-z")
-    winner["priceTicks"] += 1
+    winner["priceTicks"] += 10  # ALFA uses one-cent ticks.
     outcomes = []
     for name, export in (("before", original), ("after", changed)):
         ledger = root / f"arrival-{name}.tsv"
@@ -415,7 +415,7 @@ def arrival_change(root, cli, kernel):
         field: new["execution_attribution"][field] - old["execution_attribution"][field]
         for field in SPLIT_FIELDS
     }
-    match(deltas, dict(zip(SPLIT_FIELDS, (-5, 5, 0))), "arrival quote change in cents")
+    match(deltas, dict(zip(SPLIT_FIELDS, (-50, 50, 0))), "arrival quote change in cents")
     for field in ("components", "recorded_pnl", "explained_pnl", "residual", "markouts"):
         match(new[field], old[field], f"arrival change {field}")
     return {"deltas_cents": deltas, "original_snapshot_id": old_identity, "changed_snapshot_id": new_identity}

@@ -86,16 +86,16 @@ class ExchangeLabTest(unittest.TestCase):
         self.assertEqual(sell_one["markouts"]["5000"]["quote"]["quote_id"], "b-long")
 
         winner = next(quote for quote in self.export["quotes"] if quote["quoteId"] == "a-arr-z")
-        winner["priceTicks"] += 1
+        winner["priceTicks"] += 10
         changed = model(self.export)
         self.assertEqual(changed["execution_attribution"], {
-            "decision_to_arrival_pnl": -15,
-            "arrival_to_fill_pnl": -5,
+            "decision_to_arrival_pnl": -60,
+            "arrival_to_fill_pnl": 40,
             "unattributed_execution_pnl": 40,
             "covered_quantity": 5,
             "uncovered_quantity": 5,
         })
-        for field in ("components", "residual", "markouts"):
+        for field in ("components", "recorded_pnl", "explained_pnl", "residual", "markouts"):
             self.assertEqual(changed[field], result[field])
 
     def test_workloads_are_bounded_and_cover_each_case_at_both_sizes(self):
