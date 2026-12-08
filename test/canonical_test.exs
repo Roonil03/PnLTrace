@@ -276,4 +276,91 @@ defmodule Pnltrace.CanonicalTest do
       Canonical.normalize!(input <> "T\tA\tr\tz\ta\t1\t0\t0\t0\n")
     end
   end
+
+  test "canonicalizes mixed v2 records by legacy keys and quote instrument, time and UTF-8 ID" do
+    input =
+      "V\t2\t+01\tUSD\t+00100\t200\n" <>
+        "Q\tACME\té\t10\t101\tsource 1\n" <>
+        "T\tACME\tstrategy\tsignal\tfill_1\t5\t10004\t10000\t0\t30\t50\t100\n" <>
+        "Q\tACME\tfuture\t+000200\t0\tsource 2\n" <>
+        @position <>
+        "Q\tOTHER\tzero\t0\t01\t信号\n" <>
+        "Q\tACME\tz\t10\t1\tsource 1\n"
+
+    expected =
+      "V\t2\t1\tUSD\t100\t200\n" <>
+        "P\tACME\tstrategy\tsignal\t10\t10000\t10100\n" <>
+        "T\tACME\tstrategy\tsignal\tfill_1\t5\t10004\t10000\t0\t30\t50\t100\n" <>
+        "Q\tACME\tz\t10\t1\tsource 1\n" <>
+        "Q\tACME\té\t10\t101\tsource 1\n" <>
+        "Q\tACME\tfuture\t200\t0\tsource 2\n" <>
+        "Q\tOTHER\tzero\t0\t1\t信号\n"
+
+    assert Canonical.normalize!(String.replace(input, "\n", "\r\n")) == expected
+    assert Canonical.normalize!(expected) == expected
+  end
+
+  test "validates v2 reporting periods, trade timestamp bounds and quote identifiers" do
+    for header <- [
+          "V\t2\t0\tusd\t0\t1",
+          "V\t2\t0\tEU\t0\t1",
+          "V\t2\t0\tＡBC\t0\t1",
+          "V\t2\t0\tUSD\t-1\t1",
+          "V\t2\t0\tUSD\t0\t0",
+          "V\t2\t0\tUSD\t2\t1",
+          "V\t2\t0\tUSD\t0\t9223372036854775808"
+        ] do
+      assert_raise ArgumentError, fn -> Canonical.normalize!(header) end
+    end
+
+    ledger = "V\t2\t0\tUSD\t100\t200\n" <> @position
+    trade = String.trim_trailing(@trade, "\n")
+
+    for times <- [
+          "",
+          "\t-1\t50\t100",
+          "\t51\t50\t100",
+          "\t50\t101\t100",
+          "\t50\t51\t99",
+          "\t50\t51\t200"
+        ] do
+      assert_raise ArgumentError, fn -> Canonical.normalize!(ledger <> trade <> times) end
+    end
+
+    for quote <- [
+          "Q\tACME\t\t0\t0\tsource",
+          "Q\tACME\tid\t0\t0\t",
+          "Q\tACME\tid\t-1\t1\tsource",
+          "Q\tACME\tid\t0\t-1\tsource",
+          "Q\tACME\tid\t0\t1\t\u0080"
+        ] do
+      assert_raise ArgumentError, fn -> Canonical.normalize!(ledger <> quote) end
+    end
+
+    ledger = ledger <> "Q\tACME\tid\t0\t0\tsource\n"
+
+    assert_raise ArgumentError, ~r/duplicate quote ID/, fn ->
+      Canonical.normalize!(ledger <> "Q\tOTHER\tid\t300\t0\tother")
+    end
+  end
+
+  test "reserves markout time at the int64 boundary and counts quotes toward the row limit" do
+    max = 9_223_372_036_854_775_807
+    header = "V\t2\t0\tUSD\t0\t#{max}\n"
+    trade = String.trim_trailing(@trade, "\n") <> "\t0\t0\t"
+    assert Canonical.normalize!(header <> @position <> trade <> "#{max - 5_000}\n")
+
+    assert_raise ArgumentError, ~r/no room for markouts/, fn ->
+      Canonical.normalize!(header <> @position <> trade <> "#{max - 4_999}\n")
+    end
+
+    ledger =
+      header <> Enum.map_join(1..Canonical.max_rows(), fn i -> "Q\tA\tq#{i}\t0\t0\tquote\n" end)
+
+    assert length(Canonical.parse!(ledger).quotes) == Canonical.max_rows()
+
+    assert_raise ArgumentError, ~r/row count/, fn ->
+      Canonical.normalize!(ledger <> "P\tACME\ts\tg\t0\t0\t0")
+    end
+  end
 end
