@@ -52,24 +52,45 @@ defmodule Pnltrace.JSON do
   defp value(<<"false", rest::binary>>), do: {false, rest}
   defp value(<<"null", rest::binary>>), do: {nil, rest}
 
-  defp value(text) do
-    [number] = Regex.run(~r/\A-?(?:0|[1-9][0-9]*)/, text)
+  # A leading zero ends the token. The caller rejects any following digit
+  # where JSON requires a delimiter.
+  defp value(<<?0, rest::binary>>), do: {0, rest}
+  defp value(<<?-, ?0, rest::binary>>), do: {0, rest}
 
-    {String.to_integer(number),
-     binary_part(text, byte_size(number), byte_size(text) - byte_size(number))}
+  defp value(<<digit, rest::binary>> = text) when digit in ?1..?9,
+    do: integer(text, rest)
+
+  defp value(<<?-, digit, rest::binary>> = text) when digit in ?1..?9,
+    do: integer(text, rest)
+
+  defp integer(text, remaining) do
+    rest = skip_digits(remaining)
+    number = binary_part(text, 0, byte_size(text) - byte_size(rest))
+    {:erlang.binary_to_integer(number), rest}
   end
 
-  defp string(<<?", rest::binary>>, acc), do: {acc, rest}
+  defp skip_digits(<<digit, rest::binary>>) when digit in ?0..?9, do: skip_digits(rest)
+  defp skip_digits(rest), do: rest
 
-  defp string(<<?\\, c, rest::binary>>, acc) when c in [?", ?\\, ?/],
+  defp string(text, acc) do
+    rest = skip_unescaped(text)
+    plain = binary_part(text, 0, byte_size(text) - byte_size(rest))
+    # Copy plain strings so a decoded value does not retain the whole JSON input.
+    acc = if acc == "", do: :binary.copy(plain), else: acc <> plain
+    string_delimiter(rest, acc)
+  end
+
+  defp string_delimiter(<<?", rest::binary>>, acc), do: {acc, rest}
+
+  defp string_delimiter(<<?\\, c, rest::binary>>, acc) when c in [?", ?\\, ?/],
     do: string(rest, acc <> <<c>>)
 
-  defp string(<<?\\, c, rest::binary>>, acc) when c in [?b, ?f, ?n, ?r, ?t] do
+  defp string_delimiter(<<?\\, c, rest::binary>>, acc) when c in [?b, ?f, ?n, ?r, ?t] do
     decoded = %{?b => 8, ?f => 12, ?n => 10, ?r => 13, ?t => 9}[c]
     string(rest, acc <> <<decoded>>)
   end
 
-  defp string(<<?\\, ?u, hex::binary-size(4), rest::binary>>, acc) do
+  defp string_delimiter(<<?\\, ?u, hex::binary-size(4), rest::binary>>, acc) do
     true = Regex.match?(~r/\A[0-9a-fA-F]{4}\z/, hex)
     {code, ""} = Integer.parse(hex, 16)
 
@@ -89,8 +110,11 @@ defmodule Pnltrace.JSON do
     end
   end
 
-  defp string(<<c::utf8, rest::binary>>, acc) when c >= 32 and c != ?\\,
-    do: string(rest, acc <> <<c::utf8>>)
+  # The entire input has already passed UTF-8 validation.
+  defp skip_unescaped(<<c, rest::binary>>) when c >= 32 and c != ?" and c != ?\\,
+    do: skip_unescaped(rest)
+
+  defp skip_unescaped(rest), do: rest
 
   defp object(<<?}, rest::binary>>, acc), do: {acc, rest}
 
