@@ -139,7 +139,7 @@ struct Quote {
 };
 using InstrumentQuotes = std::vector<Quote>;
 
-enum class QuoteStatus { ok, missing, stale, mismatch };
+enum class QuoteStatus { ok, missing, stale, mismatch, not_required };
 struct QuoteMatch {
     QuoteStatus status = QuoteStatus::missing;
     const Quote* evidence = nullptr;
@@ -161,6 +161,7 @@ struct Fill {
     Int quantity = 0, price = 0, reference = 0, fee = 0;
     Components components;
     ExecutionDetails execution;
+    std::string parent_id;
 };
 struct MarkoutTotals {
     Int pnl = 0, covered = 0, missing = 0, stale = 0;
@@ -174,15 +175,27 @@ struct ReportingPeriod {
     Int start, end;
     std::string currency;
 };
+struct Order {
+    Key key;
+    bool buy;
+    Int intended, decision_price, decision_time, horizon_time;
+    Int filled = 0, filled_cost = 0;
+    Int remaining() const { return sub(intended, filled); }
+};
+struct ShortfallTotals {
+    Int intended = 0, filled = 0, remaining = 0;
+    Int covered = 0, missing = 0, stale = 0;
+    Int filled_cost = 0, covered_opportunity_cost = 0;
+};
 
-QuoteMatch match_quote(const InstrumentQuotes& quotes, Int target, Int after = -1) {
+QuoteMatch match_quote(const InstrumentQuotes& quotes, Int target, Int earliest = 0) {
     // The caller sorts ties by quote ID, so the final quote at the latest
     // eligible timestamp also has the highest bytewise ID at that timestamp.
     const auto upper = std::upper_bound(quotes.begin(), quotes.end(), target,
                                         [](Int time, const Quote& q) { return time < q.time; });
     if (upper == quotes.begin()) return {};
     const auto& selected = *std::prev(upper);
-    if (selected.time <= after) return {};
+    if (selected.time < earliest) return {};
     const auto status = sub(target, selected.time) > maximum_quote_age ? QuoteStatus::stale : QuoteStatus::ok;
     return {status, &selected};
 }
@@ -211,7 +224,7 @@ void attribute_execution(Fill& fill, const InstrumentQuotes& quotes, ExecutionTo
         auto& markout = execution.markouts[i];
         auto& total = totals.markouts[i];
         const auto target = add(execution.fill_time, markout_horizons[i]);
-        markout.match = match_quote(quotes, target, execution.fill_time);
+        markout.match = match_quote(quotes, target, add(execution.fill_time, 1));
         if (markout.match.status == QuoteStatus::ok) {
             markout.pnl = mul(fill.quantity, sub(markout.match.evidence->price, fill.price));
             total.pnl = add(total.pnl, *markout.pnl);
@@ -222,6 +235,22 @@ void attribute_execution(Fill& fill, const InstrumentQuotes& quotes, ExecutionTo
             total.missing = add(total.missing, quantity);
         }
     }
+}
+
+void link_fill(const Fill& fill, std::map<std::string, Order>& orders) {
+    const auto parent = orders.find(fill.parent_id);
+    if (parent == orders.end()) fail("trade has no matching parent order");
+    auto& order = parent->second;
+    if (fill.key != order.key) fail("trade and parent order must share an instrument, strategy and signal");
+    if ((fill.quantity > 0) != order.buy) fail("trade quantity must match parent order side");
+    if (fill.reference != order.decision_price || fill.execution.decision_time != order.decision_time)
+        fail("trade decision price and time must match parent order");
+    if (fill.execution.fill_time > order.horizon_time) fail("fill_ms is after parent order horizon_ms");
+
+    const auto quantity = order.buy ? fill.quantity : sub(0, fill.quantity);
+    if (quantity > order.remaining()) fail("parent order fills exceed intended shares");
+    order.filled = add(order.filled, quantity);
+    order.filled_cost = add(order.filled_cost, mul(fill.quantity, sub(fill.price, order.decision_price)));
 }
 
 // Read at most one bounded record. Count original bytes, including terminators.
@@ -258,9 +287,23 @@ std::vector<std::string> split(const std::string& line, std::size_t allowed) {
         begin = end + 1;
     }
 }
-Key key_from(const std::vector<std::string>& fields) {
-    for (std::size_t i = 1; i <= 3; ++i) identifier(fields[i]);
-    return {fields[1], fields[2], fields[3]};
+Key key_from(const std::vector<std::string>& fields, std::size_t first = 1) {
+    for (std::size_t i = first; i < first + 3; ++i) identifier(fields[i]);
+    return {fields[first], fields[first + 1], fields[first + 2]};
+}
+Order order_from(const std::vector<std::string>& fields) {
+    const auto key = key_from(fields, 2);
+    const auto& side = fields[5];
+    if (side != "buy" && side != "sell") fail("parent order side must be buy or sell");
+
+    const auto intended = integer(fields[6]);
+    const auto price = integer(fields[7]);
+    const auto decision = integer(fields[8]);
+    const auto horizon = integer(fields[9]);
+    if (intended <= 0) fail("parent order intended shares must be positive");
+    if (price < 0) fail("parent order decision price must be nonnegative");
+    if (decision < 0 || decision > horizon) fail("parent order requires 0 <= decision_ms <= horizon_ms");
+    return {key, side == "buy", intended, price, decision, horizon};
 }
 void write_key(std::ostream& out, const Key& key) {
     out << "\"instrument\":" << quote(std::get<0>(key))
@@ -280,6 +323,7 @@ const char* status_name(QuoteStatus status) {
     case QuoteStatus::missing: return "missing";
     case QuoteStatus::stale: return "stale";
     case QuoteStatus::mismatch: return "mismatch";
+    case QuoteStatus::not_required: return "not_required";
     }
     fail("unknown quote status");
 }
@@ -333,6 +377,66 @@ void write_execution_totals(std::ostream& out, const ExecutionTotals& totals) {
     }
     out << '}';
 }
+void write_shortfall(std::ostream& out, const std::map<std::string, Order>& orders,
+                     const std::map<std::string, InstrumentQuotes>& quote_book) {
+    ShortfallTotals totals;
+    bool first = true;
+    out << ",\"orders\":[";
+    for (const auto& entry : orders) {
+        const auto& order = entry.second;
+        const auto remaining = order.remaining();
+        QuoteMatch horizon;
+        std::optional<Int> opportunity_cost;
+        if (remaining == 0) {
+            horizon.status = QuoteStatus::not_required;
+            opportunity_cost = 0;
+        } else {
+            const auto quotes = quote_book.find(std::get<0>(order.key));
+            if (quotes != quote_book.end())
+                horizon = match_quote(quotes->second, order.horizon_time, order.decision_time);
+            if (horizon.status == QuoteStatus::ok) {
+                const auto signed_remaining = order.buy ? remaining : sub(0, remaining);
+                opportunity_cost = mul(signed_remaining, sub(horizon.evidence->price, order.decision_price));
+                totals.covered = add(totals.covered, remaining);
+                totals.covered_opportunity_cost = add(totals.covered_opportunity_cost, *opportunity_cost);
+            } else if (horizon.status == QuoteStatus::stale) {
+                totals.stale = add(totals.stale, remaining);
+            } else {
+                totals.missing = add(totals.missing, remaining);
+            }
+        }
+
+        totals.intended = add(totals.intended, order.intended);
+        totals.filled = add(totals.filled, order.filled);
+        totals.remaining = add(totals.remaining, remaining);
+        totals.filled_cost = add(totals.filled_cost, order.filled_cost);
+
+        if (!first) out << ',';
+        first = false;
+        out << '{';
+        write_key(out, order.key);
+        out << ",\"parent_id\":" << quote(entry.first) << ",\"side\":\"" << (order.buy ? "buy" : "sell")
+            << "\",\"intended_shares\":" << order.intended << ",\"filled_shares\":" << order.filled
+            << ",\"remaining_shares\":" << remaining << ",\"decision_price\":" << order.decision_price
+            << ",\"decision_ms\":" << order.decision_time << ",\"horizon_ms\":" << order.horizon_time
+            << ",\"horizon_quote\":{";
+        write_quote_match(out, horizon);
+        out << "},\"filled_cost\":" << order.filled_cost << ",\"opportunity_cost\":";
+        write_optional_int(out, opportunity_cost);
+        out << ",\"total_cost\":";
+        write_optional_int(out, opportunity_cost
+            ? std::optional<Int>{add(order.filled_cost, *opportunity_cost)} : std::nullopt);
+        out << '}';
+    }
+    out << "],\"implementation_shortfall\":{\"intended_shares\":" << totals.intended
+        << ",\"filled_shares\":" << totals.filled << ",\"remaining_shares\":" << totals.remaining
+        << ",\"covered_remaining_shares\":" << totals.covered << ",\"missing_remaining_shares\":" << totals.missing
+        << ",\"stale_remaining_shares\":" << totals.stale << ",\"filled_cost\":" << totals.filled_cost
+        << ",\"covered_opportunity_cost\":" << totals.covered_opportunity_cost << ",\"total_cost\":";
+    write_optional_int(out, totals.missing == 0 && totals.stale == 0
+        ? std::optional<Int>{add(totals.filled_cost, totals.covered_opportunity_cost)} : std::nullopt);
+    out << '}';
+}
 }
 
 std::string attribute(std::istream& input) {
@@ -341,7 +445,9 @@ std::string attribute(std::istream& input) {
     std::map<std::pair<Key, std::string>, Fill> fills;
     std::set<std::string> fill_ids, quote_ids;
     std::map<std::string, InstrumentQuotes> quote_book;
+    std::map<std::string, Order> orders;
     std::optional<ReportingPeriod> reporting_period;
+    char version = '1';
     Int recorded = 0;
     std::string line;
     std::size_t line_number = 0;
@@ -351,9 +457,12 @@ std::string attribute(std::istream& input) {
         ++line_number;
         try {
             if (line_number == 1) {
-                if (line.compare(0, 4, "V\t2\t") == 0) {
+                if (line.compare(0, 4, "V\t2\t") == 0 || line.compare(0, 4, "V\t3\t") == 0) {
+                    version = line[2];
                     const auto fields = split(line, 6);
-                    if (fields.size() != 6) fail("expected V<TAB>2<TAB>recorded_pnl<TAB>currency<TAB>start_ms<TAB>end_ms");
+                    if (fields.size() != 6)
+                        fail(std::string("expected V<TAB>") + version +
+                             "<TAB>recorded_pnl<TAB>currency<TAB>start_ms<TAB>end_ms");
                     recorded = integer(fields[2]);
                     const auto& currency = fields[3];
                     if (currency.size() != 3 ||
@@ -370,9 +479,11 @@ std::string attribute(std::istream& input) {
                 }
                 continue;
             }
+            const auto trade_fields = version == '3' ? 13U : reporting_period ? 12U : 9U;
             const auto allowed = line.compare(0, 2, "P\t") == 0 ? 7U :
-                                 line.compare(0, 2, "T\t") == 0 ? (reporting_period ? 12U : 9U) :
-                                 reporting_period && line.compare(0, 2, "Q\t") == 0 ? 6U : 1U;
+                                 line.compare(0, 2, "T\t") == 0 ? trade_fields :
+                                 reporting_period && line.compare(0, 2, "Q\t") == 0 ? 6U :
+                                 version == '3' && line.compare(0, 2, "O\t") == 0 ? 10U : 1U;
             const auto fields = split(line, allowed);
             if (fields[0] == "P") {
                 if (fields.size() != 7) fail("position requires 7 fields");
@@ -389,8 +500,8 @@ std::string attribute(std::istream& input) {
                 const auto inserted = instrument_marks.emplace(std::get<0>(key), marks);
                 if (!inserted.second && inserted.first->second != marks) fail("conflicting marks for instrument");
             } else if (fields[0] == "T") {
-                if (fields.size() != (reporting_period ? 12U : 9U))
-                    fail(reporting_period ? "trade requires 12 fields" : "trade requires 9 fields");
+                if (fields.size() != trade_fields)
+                    fail("trade requires " + std::to_string(trade_fields) + " fields");
                 trades_started = true;
                 Fill fill;
                 fill.key = key_from(fields);
@@ -417,7 +528,15 @@ std::string attribute(std::istream& input) {
                     if (execution.fill_time > high - markout_horizons.back())
                         fail("fill_ms is too large for markout horizons");
                 }
+                if (version == '3') {
+                    identifier(fields[12]);
+                    fill.parent_id = fields[12];
+                }
                 fills.emplace(std::make_pair(fill.key, fill.id), fill);
+            } else if (version == '3' && fields[0] == "O") {
+                if (fields.size() != 10) fail("parent order requires 10 fields");
+                identifier(fields[1]);
+                if (!orders.emplace(fields[1], order_from(fields)).second) fail("duplicate parent_id");
             } else if (reporting_period && fields[0] == "Q") {
                 if (fields.size() != 6) fail("quote requires 6 fields");
                 identifier(fields[1]);
@@ -455,6 +574,7 @@ std::string attribute(std::istream& input) {
         auto& f = entry.second;
         const auto position = positions.find(f.key);
         if (position == positions.end()) fail("trade has no matching position");
+        if (version == '3') link_fill(f, orders);
         auto& p = position->second;
         f.components.signal = mul(f.quantity, sub(p.close_mark, f.reference));
         f.components.execution = mul(f.quantity, sub(f.reference, f.price));
@@ -479,7 +599,7 @@ std::string attribute(std::istream& input) {
     const auto residual = sub(recorded, explained);
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << "{\"calculation_version\":\"" << (reporting_period ? '2' : '1') << '"';
+    out << "{\"calculation_version\":\"" << version << '"';
     if (reporting_period) {
         out << ",\"currency\":" << quote(reporting_period->currency) << ",\"reporting_period\":{\"start_ms\":"
             << reporting_period->start << ",\"end_ms\":" << reporting_period->end << '}';
@@ -521,10 +641,12 @@ std::string attribute(std::istream& input) {
             << ",\"fill_price\":" << f.price << ",\"reference_price\":" << f.reference << ',';
         write_components(out, f.components);
         if (reporting_period) write_execution_details(out, f.execution);
+        if (version == '3') out << ",\"parent_id\":" << quote(f.parent_id);
         out << '}';
     }
     out << ']';
     if (reporting_period) write_execution_totals(out, execution_totals);
+    if (version == '3') write_shortfall(out, orders, quote_book);
     out << '}';
     return out.str();
 }
