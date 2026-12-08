@@ -36,8 +36,10 @@ defmodule Pnltrace.Viewer.Stats do
     positions = row_diff(left["positions"], right["positions"], @position_fields, &position_key/1)
     components = movements(left["components"], right["components"], @components)
 
-    tracing = left["calculation_version"] == "2" and right["calculation_version"] == "2"
+    versions = [left["calculation_version"], right["calculation_version"]]
+    tracing = Enum.all?(versions, &(&1 in ["2", "3"]))
     fields = if tracing, do: @fill_fields ++ @trace_fields, else: @fill_fields
+    fields = if versions == ["3", "3"], do: ["parent_id" | fields], else: fields
 
     %{
       "movements" => Map.put(movements(left, right, @totals), "components", components),
@@ -145,13 +147,15 @@ defmodule Pnltrace.Viewer.Stats do
   defp movement(left, right), do: %{"left" => left, "right" => right}
 
   defp period_note(
-         %{"calculation_version" => "2", "reporting_period" => period},
-         %{"calculation_version" => "2", "reporting_period" => period}
-       ),
+         %{"calculation_version" => left, "reporting_period" => period},
+         %{"calculation_version" => right, "reporting_period" => period}
+       )
+       when left in ["2", "3"] and right in ["2", "3"],
        do: "The captured reporting periods match."
 
-  defp period_note(%{"calculation_version" => "2"}, %{"calculation_version" => "2"}),
-    do: raise(ArgumentError, "snapshots cover different reporting periods")
+  defp period_note(%{"calculation_version" => left}, %{"calculation_version" => right})
+       when left in ["2", "3"] and right in ["2", "3"],
+       do: raise(ArgumentError, "snapshots cover different reporting periods")
 
   defp period_note(_left, _right),
     do: "Version 1 ledgers omit the reporting period. Confirm the period from the source ledgers."
