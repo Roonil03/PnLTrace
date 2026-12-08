@@ -81,6 +81,41 @@ defmodule Pnltrace.SnapshotTest do
   end
 
   @tag :integration
+  test "captures and replays quote evidence without changing the snapshot format", %{
+    directory: directory
+  } do
+    input = Path.join(directory, "quotes.tsv")
+    store = Path.join(directory, "snapshots")
+
+    mixed =
+      "V\t2\t-2\tUSD\t300\t350\n" <>
+        "Q\tA\tmark\t400\t105\tvenue\n" <>
+        "T\tA\ts\tg\ttrade\t1\t103\t100\t1\t100\t200\t300\n" <>
+        "Q\tA\tarrival\t200\t101\tvenue\n" <>
+        "P\tA\ts\tg\t0\t100\t102\n" <>
+        "Q\tA\tdecision\t100\t100\tvenue\n"
+
+    File.write!(input, mixed)
+    id = Pnltrace.capture!(input, kernel!(), store)
+    assert Pnltrace.capture!(input, kernel!(), store) == id
+    assert {metadata, value} = Pnltrace.read_snapshot!(id, store)
+    assert metadata["snapshot_version"] == 1
+    assert metadata["calculation_version"] == "2"
+    assert value["explained_pnl"] == -2
+    assert value["residual"] == 0
+    assert value["execution_attribution"]["decision_to_arrival_pnl"] == -1
+    assert value["execution_attribution"]["arrival_to_fill_pnl"] == -2
+    assert value["markouts"]["100"]["pnl"] == 2
+    assert hd(value["fills"])["arrival_quote"]["quote"]["quote_id"] == "arrival"
+    saved = File.read!(Path.join([store, id, "result.json"]))
+    assert Pnltrace.replay!(id, kernel!(), store) == saved
+
+    assert_raise ArgumentError, ~r/unavailable for calculation version 2/, fn ->
+      Pnltrace.preview_reference!(id, input, store, "trade", 102, 5_000, byte_size(saved))
+    end
+  end
+
+  @tag :integration
   test "escapes all Bidi_Control characters while retaining decoded identities and RTL letters",
        %{
          directory: directory
