@@ -1,7 +1,7 @@
 defmodule Pnltrace.Canonical do
   @moduledoc "Validates and normalizes the integer TSV interchange format."
   @max_fill_time 9_223_372_036_854_775_807 - 5_000
-  @header_error "expected V<TAB>1<TAB>recorded_pnl or V<TAB>2<TAB>recorded_pnl<TAB>currency<TAB>start_ms<TAB>end_ms header"
+  @header_error "expected a V<TAB>1<TAB>recorded_pnl header or a version 2 or 3 header with currency, start_ms and end_ms"
   @immutable_reference "Reference-price previews are unavailable for calculation version 2 because they use retained quote evidence."
   @max_input_bytes 1_048_576
   @max_record_bytes 4096
@@ -91,6 +91,7 @@ defmodule Pnltrace.Canonical do
         fills: Enum.sort(fills),
         quotes: Enum.sort(quotes)
     }
+    |> finalize_orders!()
   end
 
   def normalize!(text) do
@@ -110,6 +111,13 @@ defmodule Pnltrace.Canonical do
   @doc false
   def require_editable_reference!("1"), do: :ok
   def require_editable_reference!("2"), do: raise(ArgumentError, @immutable_reference)
+
+  def require_editable_reference!("3"),
+    do:
+      raise(
+        ArgumentError,
+        "Reference-price previews are unavailable for calculation version 3 because they use retained order and quote evidence."
+      )
 
   @doc false
   def replace_reference_price!(text, fill_id, price) do
@@ -137,10 +145,16 @@ defmodule Pnltrace.Canonical do
       [header_fields(ledger)] ++
         Enum.map(ledger.positions, fn {{i, s, g}, q, o, c} -> ["P", i, s, g, q, o, c] end) ++
         Enum.map(ledger.fills, fn {{i, s, g}, id, q, p, r, f} ->
-          ["T", i, s, g, id, q, p, r, f] ++ Map.get(ledger.fill_times, id, [])
+          ["T", i, s, g, id, q, p, r, f] ++
+            Map.get(ledger.fill_times, id, []) ++
+            fill_parent_fields(ledger, id)
         end) ++
         Enum.map(ledger.quotes, fn {instrument, time, id, price, source} ->
           ["Q", instrument, id, time, price, source]
+        end) ++
+        Enum.map(Map.get(ledger, :orders, []), fn {id, {i, s, g}, side, shares, price, decision,
+                                                   horizon} ->
+          ["O", id, i, s, g, side, shares, price, decision, horizon]
         end)
 
     canonical = Enum.map_join(output, "\n", &Enum.join(&1, "\t")) <> "\n"
@@ -151,12 +165,17 @@ defmodule Pnltrace.Canonical do
   defp header_fields(%{version: "1", recorded: recorded}), do: ["V", "1", recorded]
 
   defp header_fields(%{
-         version: "2",
+         version: version,
          recorded: recorded,
          currency: currency,
          period: {start, finish}
        }),
-       do: ["V", "2", recorded, currency, start, finish]
+       do: ["V", version, recorded, currency, start, finish]
+
+  defp fill_parent_fields(%{version: "3", fill_parents: parents}, id),
+    do: [Map.fetch!(parents, id)]
+
+  defp fill_parent_fields(_, _), do: []
 
   defp key!(i, s, g), do: {identifier!(i), identifier!(s), identifier!(g)}
 
@@ -201,14 +220,20 @@ defmodule Pnltrace.Canonical do
 
   defp field_limit(_, nil), do: 6
   defp field_limit(<<"P\t", _::binary>>, _), do: 7
+  defp field_limit(<<"T\t", _::binary>>, %{version: "3"}), do: 13
   defp field_limit(<<"T\t", _::binary>>, %{version: "2"}), do: 12
   defp field_limit(<<"T\t", _::binary>>, _), do: 9
-  defp field_limit(<<"Q\t", _::binary>>, %{version: "2"}), do: 6
+
+  defp field_limit(<<"Q\t", _::binary>>, %{version: version}) when version in ["2", "3"],
+    do: 6
+
+  defp field_limit(<<"O\t", _::binary>>, %{version: "3"}), do: 10
   defp field_limit(_, _), do: 1
 
   defp parse_record!(["V", "1", recorded], nil), do: new_ledger("1", recorded)
 
-  defp parse_record!(["V", "2", recorded, currency, start, finish], nil) do
+  defp parse_record!(["V", version, recorded, currency, start, finish], nil)
+       when version in ["2", "3"] do
     unless Regex.match?(~r/\A[A-Z]{3}\z/, currency),
       do: raise(ArgumentError, "currency must be three uppercase ASCII letters")
 
@@ -216,8 +241,10 @@ defmodule Pnltrace.Canonical do
     finish = timestamp!(finish)
     unless start < finish, do: raise(ArgumentError, "reporting period start must precede end")
 
-    new_ledger("2", recorded)
-    |> Map.merge(%{currency: currency, period: {start, finish}})
+    ledger =
+      Map.merge(new_ledger(version, recorded), %{currency: currency, period: {start, finish}})
+
+    if version == "3", do: Map.merge(ledger, %{orders: [], fill_parents: %{}}), else: ledger
   end
 
   defp parse_record!(_, nil), do: raise(ArgumentError, @header_error)
@@ -234,17 +261,42 @@ defmodule Pnltrace.Canonical do
     quantity = integer!(quantity)
     if quantity == 0, do: raise(ArgumentError, "fill quantity must be nonzero")
     fill = {key, id, quantity, nonnegative!(price), nonnegative!(reference), integer!(fee)}
+    {ledger, timestamps} = parse_fill_parent!(ledger, id, timestamps)
     fill_times = put_fill_times!(ledger, id, timestamps)
     %{ledger | fills: [fill | ledger.fills], fill_times: fill_times}
   end
 
-  defp parse_record!(["Q", instrument, id, timestamp, price, source], %{version: "2"} = ledger) do
+  defp parse_record!(
+         ["Q", instrument, id, timestamp, price, source],
+         %{version: version} = ledger
+       )
+       when version in ["2", "3"] do
     quote =
       {identifier!(instrument), timestamp!(timestamp), identifier!(id), nonnegative!(price),
        identifier!(source)}
 
     %{ledger | quotes: [quote | ledger.quotes]}
   end
+
+  defp parse_record!(
+         ["O", id, i, s, g, side, quantity, price, decision, horizon],
+         %{version: "3"} = ledger
+       ) do
+    unless side in ["buy", "sell"], do: raise(ArgumentError, "order side must be buy or sell")
+    shares = integer!(quantity)
+    unless shares > 0, do: raise(ArgumentError, "order intended quantity must be positive")
+    decision = timestamp!(decision)
+    horizon = timestamp!(horizon)
+
+    unless decision <= horizon,
+      do: raise(ArgumentError, "order horizon must be at or after decision")
+
+    order = {identifier!(id), key!(i, s, g), side, shares, nonnegative!(price), decision, horizon}
+    %{ledger | orders: [order | ledger.orders]}
+  end
+
+  defp parse_record!(_, %{version: "3"}),
+    do: raise(ArgumentError, "invalid position, trade, quote or order row")
 
   defp parse_record!(_, _), do: raise(ArgumentError, "invalid position, trade or quote row")
 
@@ -258,6 +310,54 @@ defmodule Pnltrace.Canonical do
       quotes: []
     }
   end
+
+  defp parse_fill_parent!(%{version: "3"} = ledger, id, [decision, arrival, fill, parent]) do
+    parents = Map.put(ledger.fill_parents, id, identifier!(parent))
+    {%{ledger | fill_parents: parents}, [decision, arrival, fill]}
+  end
+
+  defp parse_fill_parent!(%{version: "3"}, _, _),
+    do: raise(ArgumentError, "v3 trade requires timestamps and a parent ID")
+
+  defp parse_fill_parent!(ledger, _, timestamps), do: {ledger, timestamps}
+
+  defp finalize_orders!(%{version: "3"} = ledger) do
+    unique!(Enum.map(ledger.orders, &elem(&1, 0)), "parent order ID")
+    orders = Map.new(ledger.orders, fn order -> {elem(order, 0), order} end)
+
+    Enum.reduce(ledger.fills, %{}, fn {key, id, quantity, _, reference, _}, filled ->
+      parent = Map.fetch!(ledger.fill_parents, id)
+
+      case Map.fetch(orders, parent) do
+        {:ok, {^parent, ^key, side, intended, ^reference, decision, horizon}} ->
+          [fill_decision, _, fill_time] = Map.fetch!(ledger.fill_times, id)
+
+          unless quantity > 0 == (side == "buy") and fill_decision == decision,
+            do:
+              raise(ArgumentError, "fill side or decision timestamp does not match parent order")
+
+          unless fill_time <= horizon,
+            do: raise(ArgumentError, "fill timestamp exceeds parent order horizon")
+
+          total = Map.get(filled, parent, 0) + abs(quantity)
+
+          unless total <= intended,
+            do: raise(ArgumentError, "filled quantity exceeds intended parent order quantity")
+
+          Map.put(filled, parent, total)
+
+        {:ok, _} ->
+          raise ArgumentError, "fill key or reference price does not match parent order"
+
+        :error ->
+          raise ArgumentError, "fill has no matching parent order"
+      end
+    end)
+
+    %{ledger | orders: Enum.sort(ledger.orders)}
+  end
+
+  defp finalize_orders!(ledger), do: ledger
 
   defp put_fill_times!(%{version: "1", fill_times: times}, _, []), do: times
 

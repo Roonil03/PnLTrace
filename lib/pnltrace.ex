@@ -68,7 +68,16 @@ defmodule Pnltrace do
 
     Staging.with_directory!(temporary_root, "pnltrace-replay-", true, fn stage ->
       {result, _parsed} =
-        recalculate!(stage, input, metadata, kernel, timeout_ms, max_output_bytes, "replay", saved)
+        recalculate!(
+          stage,
+          input,
+          metadata,
+          kernel,
+          timeout_ms,
+          max_output_bytes,
+          "replay",
+          saved
+        )
 
       unless result == saved, do: raise(ArgumentError, "replay differs from saved result")
       saved
