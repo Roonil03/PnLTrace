@@ -1,0 +1,27 @@
+{
+  "currency": "USD",
+  "tickSize": {"ALFA": "0.01", "BETA": "0.05"},
+  "recordedPnl": "6.37",
+  "startMs": 1000,
+  "endMs": 4000,
+  "positions": [
+    {"instrument": "BETA", "strategy": "demo", "signal": "order-b", "openingQuantity": -4, "openingTicks": 2000, "closingTicks": 2020},
+    {"instrument": "ALFA", "strategy": "demo", "signal": "order-a", "openingQuantity": 10, "openingTicks": 10000, "closingTicks": 10100}
+  ],
+  "fills": [
+    {"instrument": "BETA", "strategy": "demo", "signal": "order-b", "fillId": "b-2", "side": "sell", "shares": 3, "fillTicks": 2003, "decisionTicks": 2001, "fee": "0.00", "decisionMs": 3000, "arrivalMs": 3200, "fillMs": 3300},
+    {"instrument": "ALFA", "strategy": "demo", "signal": "order-a", "fillId": "a-1", "side": "buy", "shares": 5, "fillTicks": 10004, "decisionTicks": 10000, "fee": "0.20", "decisionMs": 1000, "arrivalMs": 1050, "fillMs": 1100},
+    {"instrument": "BETA", "strategy": "demo", "signal": "order-b", "fillId": "b-1", "side": "sell", "shares": 2, "fillTicks": 2002, "decisionTicks": 2001, "fee": "-0.05", "decisionMs": 3000, "arrivalMs": 3200, "fillMs": 3300}
+  ],
+  "quotes": [
+    {"instrument": "ALFA", "quoteId": "a-arr-z", "timeMs": 1050, "priceTicks": 10002, "source": "feed"},
+    {"instrument": "ALFA", "quoteId": "a-arr-a", "timeMs": 1050, "priceTicks": 10001, "source": "feed"},
+    {"instrument": "BETA", "quoteId": "b-later", "timeMs": 3401, "priceTicks": 2003, "source": "feed"},
+    {"instrument": "ALFA", "quoteId": "a-decision", "timeMs": 1000, "priceTicks": 10000, "source": "feed"},
+    {"instrument": "BETA", "quoteId": "b-future", "timeMs": 8301, "priceTicks": 2010, "source": "feed"},
+    {"instrument": "ALFA", "quoteId": "a-short", "timeMs": 1200, "priceTicks": 10006, "source": "feed"},
+    {"instrument": "ALFA", "quoteId": "a-medium", "timeMs": 2000, "priceTicks": 9998, "source": "feed"},
+    {"instrument": "BETA", "quoteId": "b-decision", "timeMs": 3000, "priceTicks": 2000, "source": "feed"},
+    {"instrument": "BETA", "quoteId": "b-long", "timeMs": 8300, "priceTicks": 1999, "source": "feed"}
+  ]
+}
