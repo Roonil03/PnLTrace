@@ -1,5 +1,6 @@
 defmodule Pnltrace.CLI do
   @moduledoc false
+  @stdout_chunk_bytes 65_536
   @usage """
   Usage:
     pnltrace capture --input INPUT.tsv --kernel EXECUTABLE [--store snapshots] [--timeout-ms N] [--max-output-bytes N]
@@ -13,13 +14,19 @@ defmodule Pnltrace.CLI do
       {:ok, output} ->
         # Keep result bytes intact regardless of the terminal's locale encoding.
         :ok = :io.setopts(:standard_io, encoding: :latin1)
-        IO.binwrite(output)
+        write_output(output)
 
       {:error, message} ->
         IO.puts(:stderr, "pnltrace: " <> message)
         System.halt(1)
     end
   end
+
+  defp write_output(<<chunk::binary-size(@stdout_chunk_bytes), rest::binary>>) do
+    with :ok <- IO.binwrite(chunk), do: write_output(rest)
+  end
+
+  defp write_output(output), do: IO.binwrite(output)
 
   def run(["--help"]), do: {:ok, @usage}
   def run(["-h"]), do: {:ok, @usage}

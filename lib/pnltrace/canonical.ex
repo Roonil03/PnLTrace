@@ -99,6 +99,16 @@ defmodule Pnltrace.Canonical do
   end
 
   @doc false
+  def parse_canonical!(text) do
+    ledger = parse!(text)
+
+    unless text == render!(ledger),
+      do: raise(ArgumentError, "snapshot input is not canonical")
+
+    ledger
+  end
+
+  @doc false
   def require_editable_reference!("1"), do: :ok
   def require_editable_reference!("2"), do: raise(ArgumentError, @immutable_reference)
 
