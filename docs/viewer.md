@@ -37,13 +37,7 @@ Open a fill from the instrument detail. Use the return link above the heading or
 
 ## Compare a correction
 
-The two bundled ledgers describe the same synthetic period. With the original ACME snapshot already captured, capture the correction in a separate terminal:
-
-```sh
-./pnltrace capture --input examples/trades-corrected.tsv --kernel ./build/pnltrace-kernel --store snapshots
-```
-
-On Windows use `escript pnltrace capture --input examples/trades-corrected.tsv --kernel "$kernel" --store snapshots` after setting `$kernel` as in the quick start. Open comparison, select the original as the baseline and the correction as the second snapshot. Confirm that their reporting periods match. Capture time records when the program ran. It cannot tell you which trading period the ledger covers.
+Capture both versions of your own ledger. In Compare, select the original as the baseline and the correction as the second snapshot. Confirm their reporting periods match. Capture time records when the command ran. The example shown below uses two synthetic version 1 snapshots.
 
 ![Comparison of the original and corrected ACME snapshots with a 133-cent drop in explained P&L](images/comparison.webp)
 
@@ -57,6 +51,10 @@ In the benchmark preview, choose the original ACME fill and enter 10,010 cents i
 
 ![Saved and preview values showing 50 cents moving from signal to execution](images/benchmark.webp)
 
+## Inspect a parent order
+
+Generate the version 3 order in the quick start and open Overview. Under **Parent order shortfall**, follow the intended, filled and remaining share counts across one row. The filled cost uses actual trade prices. The opportunity cost uses the eligible price at the order’s evaluation horizon. A stale or missing price leaves its cost unavailable. Open a fill to see its parent ID. The recorded and explained totals above contain only booked P&L. [Schema and worked 100-share order](../text-context.md)
+
 ## What the data can support
 
 | Future metric | Additional data needed |
@@ -64,7 +62,6 @@ In the benchmark preview, choose the original ACME fill and enter 10,010 cents i
 | Realized trade win rate and profit factor | Entry and exit matches, a rule for closing lots, and costs allocated to each completed trade. |
 | Short- and long-term capital gains (STCG and LTCG) | Dated tax lots, cost basis, disposal matches, adjustments, jurisdiction and the applicable holding-period rules. |
 | Itemized securities transaction tax (STT) | Contract-note tax line items per fill, or taxable amounts, dates, instruments and applicable rates. One total fee cannot identify the tax. |
-| Cost of unfilled orders | Order quantities, timestamps, cancels, actual fills, and a stated benchmark for the unfilled portion. |
 
 These metrics are omitted from the viewer. The comparison and waterfall describe supplied trades and prices. They cannot establish what caused a strategy to succeed.
 
@@ -83,7 +80,7 @@ npm --prefix assets run check
 mix escript.build
 ```
 
-Run `node --test test/viewer_browser.mjs` with Chrome installed to check drill-down navigation, keyboard focus and benchmark results. Set `PNLTRACE_BROWSER` to the Chrome executable if it is in a different location.
+With the local browser suite and Chrome installed, run `node --test test/viewer_browser.mjs` to check drill-down navigation, keyboard focus and benchmark results. Set `PNLTRACE_BROWSER` to the Chrome executable if it is in a different location.
 
 To redraw the terrain and share image after editing the generator, use Go 1.23 or later and run `go -C tools/viewer-terrain run . ../../priv/viewer`. The viewer needs only the finished images. [Line drawing engine](https://github.com/fogleman/ln)
 

@@ -52,13 +52,6 @@ Both 1,000-row ledgers explained −14,000 cents. Both 10,000-row ledgers explai
 | 10,000 | Complete | +20,000 | +26,000 | 0 | +46,000 | 0 |
 | 10,000 | Mixed | +8,000 | +10,400 | +25,600 | +44,000 | +7 |
 
-The compact sample raises the selected arrival quote by 10 cents on a five-share buy. Decision-to-arrival falls 50 cents, from −10 to −60 cents, and arrival-to-fill rises 50 cents, from −10 to +40 cents. The original and revised inputs yield distinct snapshot IDs. Both snapshots replay byte for byte and agree on gross execution, fees, markouts, explained P&L and residual. [Compact sample](exchange-lab.md#run-the-compact-sample)
+The compact sample raises the selected arrival quote by 10 cents on a five-share buy. Decision-to-arrival falls 50 cents, from −10 to −60 cents, and arrival-to-fill rises 50 cents, from −10 to +40 cents. The original and revised inputs yield distinct snapshot IDs. Both snapshots replay byte for byte and agree on gross execution, fees, markouts, explained P&L and residual. [Compact sample](exchange-lab.md)
 
-## Reproduce the run
-
-```sh
-docker build --target benchmark -t pnltrace-benchmark .
-docker run --rm pnltrace-benchmark
-```
-
-The command emits the timed results, standalone kernel RSS, snapshot size, coverage, exact result hashes, and the five-share comparison as JSON. [Local benchmark commands](exchange-lab.md#run-the-exact-benchmark)
+The original benchmark harness and its generated ledgers are kept locally. To generate new inputs from the public contract, see [the schema and generation instructions](../text-context.md).

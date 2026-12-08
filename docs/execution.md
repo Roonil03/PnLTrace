@@ -35,4 +35,6 @@ Capture a v2 file with the same `capture` command as a v1 file. In **Overview**,
 
 The snapshot still contains `input.tsv`, `metadata.json` and `result.json`. The snapshot format remains version 1. The calculation version for these ledgers is 2. Replay still requires the caller to supply the matching executable and checks the output byte for byte. Keep the original executable to replay an older snapshot. [Build, capture and replay](../README.md)
 
-To inspect the five-share buy above, capture the bundled sample and open the fill named `a-1`. [Sample commands and screenshot](exchange-lab.md) · [Measured coverage and runtime](execution-benchmarks.md)
+The walkthrough shows the five-share buy above. [Fill screenshot and adapter instructions](exchange-lab.md) · [Measured coverage and runtime](execution-benchmarks.md)
+
+Version 3 adds parent orders and separately values unfilled shares. [Order schema and formulas](../text-context.md)

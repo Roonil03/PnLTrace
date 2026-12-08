@@ -7,7 +7,6 @@ Build with a C++17 compiler and CMake 3.16 or later:
 ```sh
 cmake -S kernel -B kernel/build -DCMAKE_BUILD_TYPE=Release
 cmake --build kernel/build --config Release
-cmake -E chdir kernel/build ctest -C Release --output-on-failure
 kernel/build/pnltrace-kernel input.tsv
 ```
 
@@ -145,3 +144,7 @@ level reports execution totals and the covered and uncovered quantities, and
 for each horizon it reports the sum of observed markouts and the covered,
 missing and stale quantities. Quantity totals count absolute shares and are
 checked for signed 64-bit overflow.
+
+## Version 3
+
+See the [parent-order schema and shortfall formulas](../text-context.md). Version 3 preserves the position, signal, execution, fee and residual calculation. Orders appear as separate diagnostics in the JSON result.
