@@ -98,13 +98,13 @@ The output includes `calculation_version`, `recorded_pnl`, `explained_pnl`, `res
 
 The kernel emits JSON Unicode escapes for all characters with the Unicode [Bidi_Control property](https://www.unicode.org/Public/UCD/latest/ucd/PropList.txt). Decoding recovers the original identifier; ordinary right-to-left letters retain their UTF-8 spelling. Existing snapshots remain replayable with their original executable and saved bytes. Applications that decode identifiers for display must handle bidirectional formatting in their own display layer.
 
-The sample holds 10 shares from 10000 to 10100 cents and buys 5 shares at 10004 against a 10000 reference, with a 20-cent fee. It explains 1000 cents of position P&L, 500 cents of signal P&L and −40 cents of net execution P&L. Recorded and explained P&L are both 1460 cents, so residual is zero.
+The version 1 example in the viewer guide holds 10 shares from 10000 to 10100 cents and buys 5 shares at 10004 against a 10000 reference, with a 20-cent fee. It explains 1000 cents of position P&L, 500 cents of signal P&L and −40 cents of net execution P&L. Recorded and explained P&L are both 1460 cents, so residual is zero.
 
 ## Snapshot format and audit boundary
 
 Each `snapshots/<id>/` contains:
 
-- `input.tsv`: canonical ledger with sorted positions and trades, followed by sorted source quotes for version 2.
+- `input.tsv`: canonical ledger with sorted positions and trades, then sorted quotes in versions 2 and 3, then parent orders by ID in version 3.
 - `result.json`: the exact successful kernel stdout.
 - `metadata.json`: snapshot version, identity, UTC capture time, calculation version, and SHA-256 hashes of canonical input, result and selected executable.
 

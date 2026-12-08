@@ -31,6 +31,14 @@ For the unfilled quantity, select the latest quote for the instrument between de
 
 Filled execution cost has the opposite sign from the existing gross execution P&L. Fees enter the booked calculation once. Neither shortfall component nor post-fill markouts enter recorded P&L, explained P&L or the residual.
 
+## Result fields
+
+The result keeps all version 2 reconciliation and quote fields. Each fill adds its parent ID in `parent_id`. The `orders` array is sorted by parent ID. Each order reports its ID and position key, side, intended, filled and remaining shares, decision price and time, horizon and selected quote, plus `filled_cost`, `opportunity_cost` and `total_cost`.
+
+The horizon evidence has a `status` of `ok`, `missing`, `stale` or `not_required`. When present, the selected quote includes its ID, source, time and price. A stale observation remains visible for inspection. A fully filled order needs no observation.
+
+At the top level, `implementation_shortfall` reports the sum of filled costs, `covered_opportunity_cost`, and `total_cost`. It also reports intended, filled and remaining shares, and breaks the remaining shares into covered, missing and stale quantities. Monetary results must fit in signed 64-bit integers. Read JSON amounts as exact integers, including when they exceed the exact range of JavaScript numbers.
+
 ## Generate and check your own ledger
 
 From a clean checkout, run this command with Python 3. Choose a new output name for each run. The generator writes only the input you request.
