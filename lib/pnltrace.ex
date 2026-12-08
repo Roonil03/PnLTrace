@@ -97,7 +97,12 @@ defmodule Pnltrace do
     unless sha256?(id), do: raise(ArgumentError, "invalid snapshot ID")
     directory = Path.join(Paths.expand!(store), id)
     kernel = Paths.expand!(kernel)
-    {metadata, input, _saved, parsed} = verify!(directory, kernel, max_output_bytes)
+    {metadata, input, _saved, parsed} = verify!(directory, nil, max_output_bytes)
+    Canonical.require_editable_reference!(metadata["calculation_version"])
+
+    if file_hash!(kernel) != metadata["kernel_sha256"],
+      do: raise(ArgumentError, "kernel checksum mismatch")
+
     preview_input = Canonical.replace_reference_price!(input, fill_id, price)
 
     Staging.with_directory!(Staging.replay_root!(), "pnltrace-preview-", true, fn stage ->
