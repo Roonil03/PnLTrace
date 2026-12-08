@@ -28,6 +28,15 @@ python3 -B -m unittest discover -s test -p execution_benchmark_test.py
 python3 -B tools/execution_benchmark.py --kernel build/pnltrace-kernel --cli pnltrace --repeats 10
 ```
 
+The optional Docker target includes the Release build and GNU `time`.
+
+```sh
+docker build --target benchmark -t pnltrace-benchmark .
+docker run --rm pnltrace-benchmark
+```
+
+Use `--sample-only` with the standalone script to run the compact capture and replay check without the timed workloads.
+
 The runner produces one JSON report. It generates four workloads, using complete and mixed quote coverage at both 1,000 and 10,000 data rows. Each ten-row group contains one position, two partial fills, and seven quotes. Mixed coverage includes missing and stale observations, a decision-price mismatch, timestamp ties, an observation exactly at fill, and observations beyond the lookup horizon. The suites exercise buy and sell signs, one- and five-cent tick sizes, and rebates.
 
 The integer oracle evaluates the source export separately from TSV conversion. It scans each instrument's observations, compares every result field, and checks exact output bytes across repeated kernel runs, capture, and replay. Each timed capture uses a fresh store. The runner also captures and replays both versions of the five-share arrival example and checks their distinct snapshot IDs.

@@ -401,6 +401,7 @@ def main():
     parser.add_argument("--escript", default="escript", help="escript executable")
     parser.add_argument("--repeats", default=10, type=int, help="samples per workload (default: 10)")
     parser.add_argument("--scratch", type=Path, help="parent directory for temporary benchmark files")
+    parser.add_argument("--sample-only", action="store_true", help="verify only the five-share capture and replay")
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be positive")
@@ -408,10 +409,11 @@ def main():
     kernel = args.kernel.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="execution-benchmark-", dir=args.scratch) as scratch:
         workloads = []
-        for rows in (1000, 10000):
-            for coverage in ("complete", "mixed"):
-                print(f"Checking {rows} rows with {coverage} coverage", file=sys.stderr)
-                workloads.append(benchmark(Path(scratch), cli, kernel, args.repeats, rows, coverage))
+        if not args.sample_only:
+            for rows in (1000, 10000):
+                for coverage in ("complete", "mixed"):
+                    print(f"Checking {rows} rows with {coverage} coverage", file=sys.stderr)
+                    workloads.append(benchmark(Path(scratch), cli, kernel, args.repeats, rows, coverage))
         result = {"workloads": workloads, "arrival_change": arrival_change(Path(scratch), cli, kernel)}
     print(json.dumps(result, indent=2))
 

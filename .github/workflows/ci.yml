@@ -55,3 +55,7 @@ jobs:
         run: python test/cli_roundtrip.py
       - name: Check the packaged local viewer
         run: python test/viewer_roundtrip.py
+      - name: Check the Exchange Lab adapter and exact oracle
+        run: python -B -m unittest discover -s test -p execution_benchmark_test.py
+      - name: Capture and replay the v2 Exchange Lab sample
+        run: python -B tools/execution_benchmark.py --kernel "build/${{ runner.os == 'Windows' && 'Release/pnltrace-kernel.exe' || 'pnltrace-kernel' }}" --sample-only

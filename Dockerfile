@@ -1,4 +1,4 @@
-# Both stages share the same OTP, libc and system-library baseline.
+# The build and runtime share the same OTP, libc and system-library baseline.
 FROM elixir:1.18-otp-27-slim@sha256:7316ac000a9e5c503388d792dab2567c8c9af2871a408008f8464611b867cbd6 AS base
 
 FROM base AS build
@@ -26,6 +26,14 @@ RUN cmake -S kernel -B build -DCMAKE_BUILD_TYPE=Release \
     && mix escript.build \
     && python3 test/cli_roundtrip.py \
     && python3 test/viewer_roundtrip.py
+
+FROM build AS benchmark
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends time \
+    && rm -rf /var/lib/apt/lists/*
+COPY tools/execution_benchmark.py ./tools/execution_benchmark.py
+ENTRYPOINT ["python3", "-B", "/app/tools/execution_benchmark.py"]
+CMD ["--kernel", "/app/build/pnltrace-kernel", "--cli", "/app/pnltrace", "--repeats", "10"]
 
 FROM base AS runtime
 LABEL org.opencontainers.image.title="PnLTrace" \
