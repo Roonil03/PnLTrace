@@ -1,6 +1,6 @@
 # Exchange Lab
 
-Exchange Lab uses a synthetic JSON export to demonstrate PnLTrace v2 execution attribution. The export supplies an accounting period, a recorded P&L amount, opening positions, fills, and timestamped single-price quote observations.
+The PnLTrace adapter takes a synthetic JSON interchange that supplies an accounting period, recorded P&L, opening positions, fills and timestamped single-price quote observations. Exchange Lab's native book produces fill events and order-book snapshots. The book example maps those records into the interchange. [Native book guide](exchange-lab-book.md)
 
 ## Run the compact sample
 
@@ -18,6 +18,8 @@ The adapter multiplies each integer tick count by the instrument's declared tick
 The [sample export](../examples/exchange_lab/sample.json) has a five-share buy and two partial fills for a five-share sell order. It records 637 cents and explains 630 cents. The 7-cent difference remains in the residual. Gross execution is 20 cents, split into −10 decision to arrival, −10 arrival to fill, and +40 unattributed. The buy uses the greater quote ID at the tied arrival timestamp. The sell has a mismatched decision quote and a stale arrival quote.
 
 Raise the ALFA arrival quote `a-arr-z` by 10 cents, from 10,002 to 10,012 one-cent ticks, then convert the export and capture it into the same store. For the five-share buy, decision-to-arrival P&L falls 50 cents to −60 cents and arrival-to-fill P&L rises 50 cents to +40 cents. The new snapshot has a distinct ID and reconciles to the same gross execution, fees, markouts, explained P&L and residual.
+
+![Fill a-1 shows both execution legs, the selected arrival quote, and the stale five-second markout](images/execution-trace.webp)
 
 ## Run the exact benchmark
 
@@ -43,4 +45,4 @@ The generator derives recorded P&L from opening inventory, signed fill cash flow
 
 The integer oracle evaluates the source export separately from TSV conversion. It scans each instrument's observations, compares every result field, and checks exact output bytes across repeated kernel runs, capture, and replay. Each timed capture uses a fresh store. The runner also captures and replays both versions of the five-share arrival example and checks their distinct snapshot IDs.
 
-Elapsed times include process startup and report the median and nearest-rank 95th percentile in milliseconds. The memory measurement comes from a separate standalone kernel launch. Snapshot size is the sum of the canonical input, result, and metadata file sizes. Coverage uses absolute shares, with missing and stale quantities reported per horizon.
+Elapsed times include process startup and report the median and nearest-rank 95th percentile in milliseconds. The memory measurement comes from a separate standalone kernel launch. Snapshot size is the sum of the canonical input, result, and metadata file sizes. Coverage uses absolute shares, with missing and stale quantities reported per horizon. [Measured benchmark results](execution-benchmarks.md)
